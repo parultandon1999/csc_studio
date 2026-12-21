@@ -125,6 +125,10 @@ export interface StudioUI {
   printOffCenter: boolean;
   /** Before/After original comparison toggle */
   compareOriginal: boolean;
+  /** Split wipe divider ratio (0..1) when compareOriginal is active */
+  compareSplit: number;
+  /** BG mask refinement brush mode inside Backdrop tool */
+  bgMaskBrushMode: "none" | "keep" | "erase";
 }
 
 export interface StudioActions {
@@ -343,6 +347,8 @@ export const useStudio = create<StudioUI & StudioActions>((set) => ({
   editorOffCenter: false,
   printOffCenter: false,
   compareOriginal: false,
+  compareSplit: 0.5,
+  bgMaskBrushMode: "none",
   patch: (partial) =>
     set((state) => {
       const next = { ...state, ...partial };

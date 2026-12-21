@@ -27,7 +27,7 @@ export function PackingSelector() {
         <Button
           size="sm"
           variant="ghost"
-          className="h-8 gap-2 px-2.5 text-xs font-medium"
+          className="h-7 gap-1.5 px-2 text-[11px] font-medium"
           title="Packing mode"
         >
           <Grid3x3 className="size-3.5" />

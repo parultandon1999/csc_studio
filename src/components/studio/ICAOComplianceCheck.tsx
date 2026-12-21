@@ -151,50 +151,48 @@ export function ICAOComplianceCheck() {
   
   return (
     <Popover.Root open={open} onOpenChange={setOpen}>
-      <div className="relative inline-flex">
+      <div
+        className={cn(
+          "inline-flex h-7 items-center overflow-hidden rounded-md border text-[11px] font-medium transition-colors",
+          selectedLayer && overallStatus === "pass" && "border-success/45 bg-success/10 text-success",
+          selectedLayer && overallStatus === "warn" && "border-warning/45 bg-warning/10 text-warning",
+          selectedLayer && overallStatus === "fail" && "border-destructive/45 bg-destructive/10 text-destructive",
+          !selectedLayer && "border-border bg-muted/60 text-muted-foreground",
+        )}
+      >
         <Popover.Trigger asChild>
           <button
             type="button"
             title="ICAO Compliance Check"
-            className={cn(
-              "relative flex h-8 items-center gap-1.5 rounded-md border pr-2 pl-2.5 text-xs font-medium transition-all",
-              overallStatus === "pass" && "border-success/50 bg-success/10 text-success hover:bg-success/20",
-              overallStatus === "warn" && "border-warning/50 bg-warning/10 text-warning hover:bg-warning/20",
-              overallStatus === "fail" && "border-destructive/50 bg-destructive/10 text-destructive hover:bg-destructive/20",
-              !selectedLayer && "border-border bg-muted text-muted-foreground hover:bg-muted/80"
-            )}
+            className="flex h-full items-center gap-1 pr-1.5 pl-2 transition-colors hover:bg-foreground/5"
           >
             <BadgeCheck className="size-3.5" />
             <span className="hidden sm:inline">ICAO</span>
-            
-            {/* Status indicator badge */}
             {selectedLayer && (
-              <span className={cn(
-                "ml-0.5 flex size-5 items-center justify-center rounded-full text-2xs font-bold",
-                overallStatus === "pass" && "bg-success text-success-foreground",
-                overallStatus === "warn" && "bg-warning text-warning-foreground",
-                overallStatus === "fail" && "bg-destructive text-destructive-foreground"
-              )}>
+              <span
+                className={cn(
+                  "flex size-4 items-center justify-center rounded-full font-mono text-[10px] font-bold",
+                  overallStatus === "pass" && "bg-success text-white",
+                  overallStatus === "warn" && "bg-warning text-white",
+                  overallStatus === "fail" && "bg-destructive text-white",
+                )}
+              >
                 {passCount}
               </span>
             )}
-            
-            {/* Divider line */}
-            <div className="mx-1.5 h-4 w-px bg-current opacity-20" />
-            
-            {/* AI Scan Icon - clickable */}
-            <span
-              onClick={async (e) => {
-                e.stopPropagation();
-                await studio.detectFaceInLayer();
-              }}
-              className="flex items-center justify-center rounded px-1 hover:bg-current/10 transition-colors cursor-pointer"
-              title="Run AI Face Detection"
-            >
-              <Scan className="size-3.5" />
-            </span>
           </button>
         </Popover.Trigger>
+        <div className="h-3.5 w-px bg-current opacity-20" />
+        <button
+          type="button"
+          onClick={() => void studio.detectFaceInLayer()}
+          disabled={!selectedLayer}
+          title={selectedLayer ? "Run AI Face Detection" : "Import a photo first"}
+          aria-label="Run AI Face Detection"
+          className="flex h-full items-center justify-center px-1.5 transition-colors hover:bg-foreground/5 disabled:pointer-events-none disabled:opacity-40"
+        >
+          <Scan className="size-3" />
+        </button>
       </div>
       
       <Popover.Portal>

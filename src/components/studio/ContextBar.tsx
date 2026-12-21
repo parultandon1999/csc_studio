@@ -23,11 +23,11 @@ export function ContextBar() {
   const canvasH = useStudio((s) => s.canvasH);
   const selected = useStudio((s) => s.layers.find((l) => l.id === s.selectedId));
   const bgTolerance = useStudio((s) => s.bgTolerance);
+  const bgMaskBrushMode = useStudio((s) => s.bgMaskBrushMode);
   const marqueeActive = useStudio((s) => s.marqueeActive);
   const unitMode = useStudio((s) => s.unitMode);
   const selectedId = useStudio((s) => s.selectedId);
   const recentColors = useStudio((s) => s.recentColors);
-  const cropAspectId = useStudio((s) => s.cropAspectId);
   const [brushSizePopoverOpen, setBrushSizePopoverOpen] = useState(false);
   const [marqueeFillColor, setMarqueeFillColor] = useState("#ffffff");
 
@@ -207,6 +207,26 @@ export function ContextBar() {
             >
               {lockAspect ? <Lock className="size-3" /> : <Unlock className="size-3" />}
             </button>
+            <div className="hidden h-4 w-px shrink-0 bg-border 2xl:block" />
+            <div className="hidden shrink-0 items-center rounded-md bg-muted/60 p-0.5 2xl:flex" title="Quick preset favorites">
+              {(
+                [
+                  ["passport_in", "Passport"],
+                  ["ssc_upsc", "SSC"],
+                  ["signature", "Sign"],
+                  ["pvc_id", "PVC"],
+                ] as const
+              ).map(([pid, label]) => (
+                <button
+                  key={pid}
+                  type="button"
+                  onClick={() => studio.setPreset(pid)}
+                  className="h-5 rounded px-1.5 text-[10.5px] font-medium text-muted-foreground transition-colors hover:bg-card hover:text-foreground hover:shadow-xs"
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
           </div>
         )}
         {tool === "crop" && (
@@ -539,6 +559,31 @@ export function ContextBar() {
                 onChange={(e) => studio.setTolerance(Number(e.target.value))}
               />
             </label>
+            <div className="h-4 w-px shrink-0 bg-border" />
+            <div className="flex shrink-0 items-center rounded-md bg-muted/60 p-0.5" title="Refine background cutout mask directly with brush">
+              {(
+                [
+                  ["none", "Move"],
+                  ["keep", "Keep"],
+                  ["erase", "Erase"],
+                ] as const
+              ).map(([m, label]) => (
+                <button
+                  key={m}
+                  type="button"
+                  disabled={!selectedId}
+                  onClick={() => studio.setBgMaskBrushMode(m)}
+                  className={cn(
+                    "h-5 rounded px-1.5 text-[10.5px] font-medium transition-colors disabled:opacity-40",
+                    bgMaskBrushMode === m
+                      ? "bg-card text-foreground shadow-xs"
+                      : "text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
             <Button size="sm" variant="ghost" disabled={!selectedId} onClick={() => void studio.restoreBg()}>
               Restore
             </Button>

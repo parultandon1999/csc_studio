@@ -12,6 +12,7 @@ import {
   FileBox,
   FileDown,
   FileText,
+  FolderOpen,
   Frame,
   Grid2x2,
   Grid3x3,
@@ -50,6 +51,7 @@ import { RightPanel } from "./RightPanel";
 import { PrintSidebar } from "./PrintWorkspace";
 import { ICAOComplianceCheck } from "./ICAOComplianceCheck";
 import { LivePreviewPip } from "./LivePreviewPip";
+import { ProjectsModal } from "./ProjectsModal";
 
 type MobileSheet =
   | null
@@ -93,6 +95,7 @@ const COPY_PRESETS = [2, 4, 6, 8, 10, 12, 16, 20, 24, 30];
 
 export function MobileBottomBar() {
   const [sheet, setSheet] = useState<MobileSheet>(null);
+  const [projectsOpen, setProjectsOpen] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
   const rearCamRef = useRef<HTMLInputElement>(null);
   const frontCamRef = useRef<HTMLInputElement>(null);
@@ -551,6 +554,48 @@ export function MobileBottomBar() {
                     <div className="grid grid-cols-2 gap-2">
                       <Button
                         variant="outline"
+                        className="h-9 gap-2"
+                        onClick={() => {
+                          void studio.exportHdJpeg();
+                          setSheet(null);
+                        }}
+                      >
+                        <Download className="size-4" /> JPEG
+                      </Button>
+                      <Button
+                        variant="outline"
+                        className="h-9 gap-2"
+                        onClick={() => {
+                          void studio.copyHdToClipboard();
+                          setSheet(null);
+                        }}
+                      >
+                        <Copy className="size-4" /> Copy
+                      </Button>
+                    </div>
+                    <div>
+                      <div className="mb-1 text-[10px] font-medium uppercase tracking-wider text-muted-foreground">
+                        Portal JPEG Cap
+                      </div>
+                      <div className="grid grid-cols-4 gap-1.5">
+                        {[20, 50, 100, 200].map((kb) => (
+                          <button
+                            key={kb}
+                            type="button"
+                            onClick={() => {
+                              void studio.exportHdJpeg(kb);
+                              setSheet(null);
+                            }}
+                            className="h-8 rounded-lg border border-border bg-muted/40 font-mono text-[11px] font-semibold active:bg-accent"
+                          >
+                            &lt;{kb}KB
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <Button
+                        variant="outline"
                         className="h-10 gap-2"
                         onClick={() => {
                           void studio.exportHdPdf();
@@ -730,6 +775,16 @@ export function MobileBottomBar() {
 
                   {/* Quick utilities */}
                   <section className="grid grid-cols-2 gap-2 border-t border-border pt-3">
+                    <Button
+                      variant="outline"
+                      className="h-10 justify-start gap-2"
+                      onClick={() => {
+                        setSheet(null);
+                        setProjectsOpen(true);
+                      }}
+                    >
+                      <FolderOpen className="size-4" /> Saved jobs
+                    </Button>
                     <Button variant="outline" className="h-10 justify-start gap-2" onClick={() => studio.toggleTheme()}>
                       {theme === "dark" ? <Sun className="size-4" /> : <Moon className="size-4" />}
                       {theme === "dark" ? "Light theme" : "Dark theme"}
@@ -987,6 +1042,7 @@ export function MobileBottomBar() {
           </Drawer.Content>
         </Drawer.Portal>
       </Drawer.Root>
+      <ProjectsModal open={projectsOpen} onClose={() => setProjectsOpen(false)} />
     </>
   );
 }

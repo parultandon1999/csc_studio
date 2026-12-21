@@ -13,6 +13,9 @@ import { GUIDE_PRESETS } from "./guide-presets";
 import { detectFace, initializeFaceDetector } from "./face-detection";
 import { clearWorkspaceSnapshot, loadWorkspaceSnapshot, saveWorkspaceSnapshot } from "./persistence";
 import { canvasToPdfBlob, downloadBlob, shareOrDownloadBlob } from "./pdf-export";
+import { canvasToJpegBlob, canvasToJpegTargetSize, copyCanvasToClipboard, formatBytes } from "./export-utils";
+import { createZipBlob } from "./zip";
+import { renderSuitOverlayImage, type SuitOverlaySpec } from "./suit-overlays";
 import { pipeline, RawImage } from "@huggingface/transformers";
 import type {
   Adjustments,
@@ -442,6 +445,8 @@ export class StudioEngine {
   brushFlow = 100;
   pressureSensitivity = false;
   bgTolerance = 38;
+  bgMaskBrushMode: "none" | "keep" | "erase" = "none";
+  compareSplit = 0.5;
   showGuide = false;
   guideOpacity = 80;
   guidePreset: GuidePresetId = "icao";
@@ -525,6 +530,7 @@ export class StudioEngine {
   private printSnapY: number | null = null;
   private panOrigin = { x: 0, y: 0 };
   private brushCursor: Point | null = null;
+  private isMaskPainting = false;
   private thumbCache = new Map<string, string>();
   private viewportListeners = new Set<() => void>();
   private previewListeners = new Set<(kind: "editor" | "print") => void>();
@@ -1347,7 +1353,7 @@ export class StudioEngine {
     return null;
   }
 
-  private layerById(id: string) {
+  layerById(id: string) {
     return this.layers.find((l) => l.id === id) ?? null;
   }
 
@@ -3154,7 +3160,6 @@ export class StudioEngine {
     this.pushUndo();
     const paper = this.currentPaper();
     const sheetW = mmToPx(paper.wMm);
-    const sheetH = mmToPx(paper.hMm);
     const margin = mmToPx(this.marginMm);
     const gap = mmToPx(this.gapMm);
     
@@ -3643,6 +3648,18 @@ export class StudioEngine {
       return;
     }
 
+    if (this.tool === "bg" && this.bgMaskBrushMode !== "none") {
+      const target = hit ?? this.active();
+      if (target && target.bgRawMask) {
+        this.selectedId = target.id;
+        this.pushUndo(this.bgMaskBrushMode === "keep" ? "Restore BG mask" : "Erase BG mask");
+        this.isMaskPainting = true;
+        this.paintBgMaskAt(pt, target);
+        void this.commitBgMaskStroke(target);
+        return;
+      }
+    }
+
     if (this.tool === "brush") {
       const target = hit ?? this.active();
       if (!target || target.locked) return;
@@ -3793,10 +3810,22 @@ export class StudioEngine {
       return;
     }
 
+    if (this.isMaskPainting && this.overlay) {
+      const pt = this.canvasPoint(e, this.overlay);
+      this.brushCursor = pt;
+      const target = this.active();
+      if (target && target.bgRawMask) {
+        this.paintBgMaskAt(pt, target);
+        void this.commitBgMaskStroke(target);
+      }
+      this.drawOverlay();
+      return;
+    }
+
     if (this.overlay && this.page === "editor" && this.drag.kind === "none" && !this.space) {
       const pt = this.canvasPoint(e, this.overlay);
       this.updateEditorCursor(pt);
-      if (this.tool === "brush") {
+      if (this.tool === "brush" || (this.tool === "bg" && this.bgMaskBrushMode !== "none")) {
         this.brushCursor = pt;
         this.drawOverlay();
       } else if (this.brushCursor) {
@@ -3983,8 +4012,6 @@ export class StudioEngine {
       // Calculate the delta movement for the primary tile
       let newX = pt.x - offset.x;
       let newY = pt.y - offset.y;
-      const deltaX = newX - this.drag.selectedAtStart.find((s) => s.id === tileId)!.x;
-      const deltaY = newY - this.drag.selectedAtStart.find((s) => s.id === tileId)!.y;
       
       // Apply snapping to the primary tile
       this.printSnapX = null;
@@ -4113,6 +4140,12 @@ export class StudioEngine {
         this.pinchState = null;
         return;
       }
+    }
+    if (this.isMaskPainting) {
+      this.isMaskPainting = false;
+      this.renderAll();
+      this.sync();
+      return;
     }
     if (this.drag.kind === "layer-move") {
       const l = this.layerById(this.drag.id);
@@ -4413,6 +4446,225 @@ export class StudioEngine {
     this.renderStudio();
   }
 
+  setCompareSplit(ratio: number) {
+    const clamped = Math.max(0.04, Math.min(0.96, ratio));
+    this.compareSplit = clamped;
+    useStudio.getState().patch({ compareSplit: clamped });
+    if (this.compareOriginal) this.renderStudio();
+  }
+
+  setBgMaskBrushMode(mode: "none" | "keep" | "erase") {
+    this.bgMaskBrushMode = mode;
+    useStudio.getState().patch({ bgMaskBrushMode: mode });
+    this.drawOverlay();
+  }
+
+  private paintBgMaskAt(pt: Point, l: Layer) {
+    if (!l.bgRawMask) return;
+    const mode = this.bgMaskBrushMode;
+    if (mode === "none") return;
+    const mask = l.bgRawMask;
+    const mx = ((pt.x - l.x) / Math.max(1, l.w)) * mask.width;
+    const my = ((pt.y - l.y) / Math.max(1, l.h)) * mask.height;
+    const radius = Math.max(2, (this.brushSize / 2) * (mask.width / Math.max(1, l.w)));
+    const targetVal = mode === "keep" ? 255 : 0;
+
+    const x0 = Math.max(0, Math.floor(mx - radius));
+    const x1 = Math.min(mask.width - 1, Math.ceil(mx + radius));
+    const y0 = Math.max(0, Math.floor(my - radius));
+    const y1 = Math.min(mask.height - 1, Math.ceil(my + radius));
+    const r2 = radius * radius;
+
+    for (let y = y0; y <= y1; y++) {
+      for (let x = x0; x <= x1; x++) {
+        const d2 = (x - mx) * (x - mx) + (y - my) * (y - my);
+        if (d2 > r2) continue;
+        const falloff = Math.min(1, (1 - Math.sqrt(d2) / radius) * 2.2);
+        const idx = y * mask.width + x;
+        mask.data[idx] = Math.round(mask.data[idx] + (targetVal - mask.data[idx]) * falloff);
+      }
+    }
+  }
+
+  private async commitBgMaskStroke(l: Layer) {
+    if (!l.bgRawMask) return;
+    const refined = await this.renderRefinedMask(l, l.bgRawMask, this.bgTolerance);
+    l.bgRemovedCache = refined;
+    l.current = refined;
+    this.invalidateLayerFilterCache(l.id);
+    this.invalidateCache();
+    this.renderStudio();
+  }
+
+  async addSuitOverlay(spec: SuitOverlaySpec) {
+    const active = this.active();
+    this.pushUndo(`Add ${spec.label}`);
+    try {
+      const img = await renderSuitOverlayImage(spec);
+      const targetW = active ? Math.round(active.w * 0.92) : Math.round(this.canvasW * 0.94);
+      const aspect = img.width / Math.max(1, img.height);
+      const targetH = Math.round(targetW / Math.max(0.1, aspect));
+      const x = active ? Math.round(active.x + (active.w - targetW) / 2) : Math.round((this.canvasW - targetW) / 2);
+      const y = Math.round(this.canvasH - targetH + targetH * 0.08);
+      this.addLayerWithOriginal(`${spec.label}.svg`, img, img, x, y, targetW, targetH, false);
+      this.renderAll();
+      this.sync();
+      toast.success(`Added ${spec.label} — drag or resize to fit shoulders`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Could not add suit overlay");
+    }
+  }
+
+  getWorkspaceSnapshot(): Snapshot {
+    return this.snapshot();
+  }
+
+  async loadProjectSnapshot(snap: Snapshot, name: string) {
+    this.pushUndo(`Open project: ${name}`);
+    await this.restore(snap, undefined, true);
+    toast.success(`Opened "${name}"`);
+  }
+
+  async estimateHdSizes(dpi?: number): Promise<{ png: number; jpeg: number } | null> {
+    if (!this.layers.length) return null;
+    const built = this.buildHdCanvas(dpi);
+    if (!built) return null;
+    const { canvas } = built;
+    const [pngBlob, jpegBlob] = await Promise.all([
+      new Promise<Blob | null>((r) => canvas.toBlob(r, "image/png")),
+      canvasToJpegBlob(canvas, 0.92),
+    ]);
+    if (!pngBlob) return null;
+    return { png: pngBlob.size, jpeg: jpegBlob.size };
+  }
+
+  async batchProcessLayers(opts: {
+    fit: "cover" | "contain";
+    enhance: boolean;
+    bgColor?: string;
+    format: "jpeg" | "png";
+    targetKb?: number;
+    output: "zip" | "print";
+  }) {
+    const visible = this.layers.filter((l) => l.visible);
+    if (!visible.length) {
+      toast.message("Import photos first");
+      return;
+    }
+
+    useStudio.getState().patch({
+      processing: true,
+      processingLabel: `Batch processing ${visible.length} photos...`,
+    });
+
+    try {
+      this.pushUndo("Batch process");
+
+      if (opts.output === "print") {
+        // Apply enhancement & pack 1 copy of each layer onto the print sheet
+        for (const l of visible) {
+          if (opts.enhance) {
+            const stats = this.analyzeLayerContent(l.current, l.filename);
+            l.adjustments = {
+              brightness: Math.round(Math.max(88, Math.min(132, 100 + (138 - stats.meanL) * 0.5))),
+              contrast: Math.round(Math.max(96, Math.min(126, 100 + (195 - stats.range) * 0.2))),
+              warmth: Math.round(Math.max(-18, Math.min(18, (stats.avgB - stats.avgR) * 0.18))),
+              saturation: 105,
+              smoothing: 0,
+            };
+          }
+          if (opts.bgColor && (l.bgRawMask || l.bgRemovedCache)) {
+            l.bgReplaced = true;
+            l.bgColor = opts.bgColor;
+          }
+          this.invalidateLayerFilterCache(l.id);
+        }
+        this.packMode = "each-layer";
+        this.repackPrint();
+        this.setPage("print");
+        this.sync();
+        toast.success(`Packed ${visible.length} photos onto print sheet`);
+        return;
+      }
+
+      // ZIP export: render each visible layer cleanly at preset size & active DPI
+      const dpi = useStudio.getState().exportDpi || 300;
+      const scale = Math.max(1, Math.min(3, dpi / 300));
+      const outW = Math.round(this.canvasW * scale);
+      const outH = Math.round(this.canvasH * scale);
+      const entries: Array<{ name: string; data: Uint8Array }> = [];
+
+      for (let idx = 0; idx < visible.length; idx++) {
+        const l = visible[idx];
+        const c = document.createElement("canvas");
+        c.width = outW;
+        c.height = outH;
+        const ctx = c.getContext("2d");
+        if (!ctx) continue;
+
+        ctx.fillStyle = opts.bgColor || "#ffffff";
+        ctx.fillRect(0, 0, outW, outH);
+
+        const fitScale =
+          opts.fit === "cover"
+            ? Math.max(outW / Math.max(1, l.current.width), outH / Math.max(1, l.current.height))
+            : Math.min(outW / Math.max(1, l.current.width), outH / Math.max(1, l.current.height));
+        const dw = l.current.width * fitScale;
+        const dh = l.current.height * fitScale;
+        const dx = (outW - dw) / 2;
+        const dy = (outH - dh) / 2;
+
+        if (opts.enhance) {
+          const stats = this.analyzeLayerContent(l.current, l.filename);
+          const br = Math.round(Math.max(88, Math.min(132, 100 + (138 - stats.meanL) * 0.5)));
+          const ct = Math.round(Math.max(96, Math.min(126, 100 + (195 - stats.range) * 0.2)));
+          ctx.filter = `brightness(${br}%) contrast(${ct}%) saturate(105%)`;
+        }
+        ctx.drawImage(l.current, dx, dy, dw, dh);
+        ctx.filter = "none";
+
+        if (this.frame !== "none") this.drawFrame(ctx, outW, outH);
+        if (this.cuttingBorder > 0) {
+          ctx.strokeStyle = "#18181b";
+          ctx.lineWidth = this.cuttingBorder;
+          ctx.strokeRect(
+            this.cuttingBorder / 2,
+            this.cuttingBorder / 2,
+            outW - this.cuttingBorder,
+            outH - this.cuttingBorder,
+          );
+        }
+
+        const baseName = l.filename.replace(/\.[^.]+$/, "").replace(/[^a-zA-Z0-9_-]+/g, "_") || `photo_${idx + 1}`;
+        let blob: Blob;
+        let ext = opts.format === "jpeg" ? "jpg" : "png";
+        if (opts.format === "jpeg") {
+          if (opts.targetKb && opts.targetKb > 0) {
+            const r = await canvasToJpegTargetSize(c, opts.targetKb);
+            blob = r.blob;
+          } else {
+            blob = await canvasToJpegBlob(c, 0.92);
+          }
+        } else {
+          blob = await new Promise<Blob>((resolve, reject) =>
+            c.toBlob((b) => (b ? resolve(b) : reject(new Error("Encode failed"))), "image/png"),
+          );
+          ext = "png";
+        }
+        const buf = await blob.arrayBuffer();
+        entries.push({ name: `${String(idx + 1).padStart(2, "0")}_${baseName}.${ext}`, data: new Uint8Array(buf) });
+      }
+
+      const zipBlob = createZipBlob(entries);
+      downloadBlob(zipBlob, `CSC_Batch_${this.presetId}_${entries.length}photos.zip`);
+      toast.success(`Exported ${entries.length} photos as ZIP (${formatBytes(zipBlob.size)})`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Batch export failed");
+    } finally {
+      useStudio.getState().patch({ processing: false, processingLabel: "" });
+    }
+  }
+
   smartAutoEnhance() {
     const l = this.active();
     if (!l) {
@@ -4429,13 +4681,12 @@ export class StudioEngine {
     const data = sctx.getImageData(0, 0, s, s).data;
 
     const lums: number[] = [];
-    let sumR = 0, sumG = 0, sumB = 0, count = 0;
+    let sumR = 0, sumB = 0, count = 0;
     for (let i = 0; i < data.length; i += 4) {
       if (data[i + 3] < 128) continue;
       const r = data[i], g = data[i + 1], b = data[i + 2];
       lums.push(0.2126 * r + 0.7152 * g + 0.0722 * b);
       sumR += r;
-      sumG += g;
       sumB += b;
       count++;
     }
@@ -4684,13 +4935,13 @@ export class StudioEngine {
 
       if (visible.length === 1) {
         if (primaryIsDoc) {
-          const targetPreset: PresetId = primaryAspect >= 1.28 ? "pan_card" : "a4_scan";
+          const targetPreset: PresetId = primaryAspect >= 1.28 ? "pvc_id" : "a4_scan";
           const preset = PRESETS[targetPreset];
           this.presetId = targetPreset;
           this.applyCanvasSize(preset.w, preset.h, false);
           this.showGuide = false;
         } else {
-          if (this.presetId === "pan_card" || this.presetId === "a4_scan") {
+          if (this.presetId === "pvc_id" || this.presetId === "a4_scan" || this.presetId === "signature") {
             const preset = PRESETS.passport_in;
             this.presetId = "passport_in";
             this.applyCanvasSize(preset.w, preset.h, false);
@@ -4853,13 +5104,27 @@ export class StudioEngine {
     if (!ctx || !canvas) return;
 
     if (this.compareOriginal) {
+      if (!this.cacheValid || !this.cachedCanvas) {
+        this.rebuildCache();
+      }
       ctx.clearRect(0, 0, canvas.width, canvas.height);
+      // Right side: edited output
+      if (this.cachedCanvas) {
+        ctx.drawImage(this.cachedCanvas, 0, 0);
+      }
+      // Left side: original photo clipped at compareSplit
+      const splitX = Math.max(0, Math.min(canvas.width, Math.round(canvas.width * this.compareSplit)));
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(0, 0, splitX, canvas.height);
+      ctx.clip();
       ctx.fillStyle = "#ffffff";
-      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.fillRect(0, 0, splitX, canvas.height);
       this.layers.forEach((l) => {
         if (!l.visible) return;
         ctx.drawImage(l.original, l.x, l.y, l.w, l.h);
       });
+      ctx.restore();
       this.emitPreviewRender("editor");
       return;
     }
@@ -5387,7 +5652,7 @@ export class StudioEngine {
       this.drawFaceGuide(ctx);
       this.drawICAOWarnings(ctx);
     }
-    if (this.tool === "brush" && this.brushCursor) {
+    if ((this.tool === "brush" || (this.tool === "bg" && this.bgMaskBrushMode !== "none")) && this.brushCursor) {
       const r = Math.max(2, this.brushSize / 2);
       ctx.save();
       ctx.beginPath();
@@ -6291,6 +6556,188 @@ export class StudioEngine {
     octx.restore();
     this.drawWatermark(octx, off.width, off.height);
     return { canvas: off, targetDpi, clamped, widthMm: paper.wMm, heightMm: paper.hMm };
+  }
+
+  async replaceActiveImage(canvas: HTMLCanvasElement, label = "Image transform") {
+    const l = this.active();
+    if (!l) return;
+    this.pushUndo(label);
+    const img = await canvasToImage(canvas);
+    l.current = img;
+    l.strokes = [];
+    clearBgRemovalCache(l);
+    this.invalidateLayerFilterCache(l.id);
+    const scale = Math.min(this.canvasW / Math.max(1, img.width), this.canvasH / Math.max(1, img.height));
+    l.w = Math.round(img.width * scale);
+    l.h = Math.round(img.height * scale);
+    l.x = Math.round((this.canvasW - l.w) / 2);
+    l.y = Math.round((this.canvasH - l.h) / 2);
+    l.aspect = img.width / Math.max(1, img.height);
+    this.renderAll();
+    this.sync();
+  }
+
+  /**
+   * Adaptive signature cleaner: turns phone photos of black/blue ink signatures
+   * into pure white paper + crisp high-contrast ink for govt portals (<20 KB).
+   */
+  async cleanSignatureActive() {
+    const l = this.active();
+    if (!l) {
+      toast.message("Import a signature photo first");
+      return;
+    }
+    this.pushUndo("Clean signature");
+    const src = l.current;
+    const c = document.createElement("canvas");
+    c.width = src.width;
+    c.height = src.height;
+    const ctx = c.getContext("2d", { willReadFrequently: true });
+    if (!ctx) return;
+    ctx.drawImage(src, 0, 0);
+    const id = ctx.getImageData(0, 0, c.width, c.height);
+    const d = id.data;
+
+    // Sample paper luminance (80th percentile) so shadows don't crush ink
+    const samples: number[] = [];
+    const step = Math.max(1, Math.floor((c.width * c.height) / 4000));
+    for (let p = 0; p < c.width * c.height; p += step) {
+      const i = p * 4;
+      samples.push(0.2126 * d[i] + 0.7152 * d[i + 1] + 0.0722 * d[i + 2]);
+    }
+    samples.sort((a, b) => a - b);
+    const paperLum = samples[Math.floor(samples.length * 0.78)] ?? 200;
+    const whiteCut = Math.max(115, paperLum * 0.84);
+    const darkCut = Math.max(30, whiteCut * 0.56);
+
+    for (let i = 0; i < d.length; i += 4) {
+      const r = d[i];
+      const g = d[i + 1];
+      const b = d[i + 2];
+      const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+      if (lum >= whiteCut) {
+        d[i] = 255;
+        d[i + 1] = 255;
+        d[i + 2] = 255;
+        d[i + 3] = 255;
+      } else if (lum <= darkCut) {
+        // Preserve rich dark ink while removing faint gray paper noise
+        const darken = Math.max(0.15, lum / Math.max(1, darkCut));
+        d[i] = Math.round(r * darken * 0.55);
+        d[i + 1] = Math.round(g * darken * 0.55);
+        d[i + 2] = Math.round(b * darken * 0.65);
+        d[i + 3] = 255;
+      } else {
+        // Smooth anti-aliased edge ramp between ink and pure white
+        const t = (lum - darkCut) / Math.max(1, whiteCut - darkCut);
+        d[i] = Math.round(r + (255 - r) * t);
+        d[i + 1] = Math.round(g + (255 - g) * t);
+        d[i + 2] = Math.round(b + (255 - b) * t);
+        d[i + 3] = 255;
+      }
+    }
+
+    ctx.putImageData(id, 0, 0);
+    l.current = await canvasToImage(c);
+    l.adjustments = cloneAdj();
+    l.strokes = [];
+    clearBgRemovalCache(l);
+    this.invalidateLayerFilterCache(l.id);
+    this.renderAll();
+    this.sync();
+    toast.success("Signature cleaned — pure white background");
+  }
+
+  /**
+   * Dual-side ID Card sheet: places Front + Back at exact physical CR80 size
+   * (85.6 × 54 mm at 300 DPI) centered neatly on the current paper with cut boxes.
+   */
+  printIdCardPair() {
+    const visible = this.layers.filter((l) => l.visible);
+    if (!visible.length) {
+      toast.message("Import front & back ID card photos in Studio first");
+      return;
+    }
+    this.pushUndo("ID Front + Back sheet");
+    const paper = this.currentPaper();
+    const sheetW = Math.round(mmToPx(paper.wMm));
+    const sheetH = Math.round(mmToPx(paper.hMm));
+    const cardW = Math.round(mmToPx(85.6));
+    const cardH = Math.round(mmToPx(54));
+    const gap = Math.round(mmToPx(Math.max(4, this.gapMm)));
+
+    const frontSrc = visible[0].id;
+    const backSrc = visible[1]?.id ?? visible[0].id;
+    const canSideBySide = cardW * 2 + gap <= sheetW - mmToPx(6);
+
+    if (canSideBySide) {
+      const startX = Math.round((sheetW - (cardW * 2 + gap)) / 2);
+      const startY = Math.round((sheetH - cardH) / 2);
+      this.tiles = [
+        { id: uid("tile"), x: startX, y: startY, w: cardW, h: cardH, rotation: 0, source: frontSrc, locked: false },
+        { id: uid("tile"), x: startX + cardW + gap, y: startY, w: cardW, h: cardH, rotation: 0, source: backSrc, locked: false },
+      ];
+    } else {
+      const startX = Math.round((sheetW - cardW) / 2);
+      const startY = Math.round((sheetH - (cardH * 2 + gap)) / 2);
+      this.tiles = [
+        { id: uid("tile"), x: startX, y: startY, w: cardW, h: cardH, rotation: 0, source: frontSrc, locked: false },
+        { id: uid("tile"), x: startX, y: startY + cardH + gap, w: cardW, h: cardH, rotation: 0, source: backSrc, locked: false },
+      ];
+    }
+
+    this.selectedTileId = this.tiles[0].id;
+    this.selectedTileIds = [this.tiles[0].id];
+    this.copies = 2;
+    this.cutGuides = true;
+    this.cornerMarks = true;
+    this.tilesModified = false;
+    this.renderPrint();
+    this.drawPrintOverlay();
+    this.sync();
+    toast.success(
+      visible.length >= 2
+        ? "Placed Front & Back at exact 85.6 × 54 mm"
+        : "Placed 2 copies at exact 85.6 × 54 mm (import back side too for dual-side)",
+    );
+  }
+
+  async exportHdJpeg(targetKb?: number, dpi?: number) {
+    const built = this.buildHdCanvas(dpi);
+    if (!built) return;
+    const { canvas, targetDpi } = built;
+    try {
+      if (targetKb && targetKb > 0) {
+        const res = await canvasToJpegTargetSize(canvas, targetKb);
+        downloadBlob(res.blob, `CSC_${this.presetId}_${targetKb}kb_${targetDpi}dpi.jpg`);
+        if (res.hitTarget) {
+          toast.success(`Saved JPEG ${formatBytes(res.bytes)} (under ${targetKb} KB · ${res.width}×${res.height})`);
+        } else {
+          toast.warning(`Closest possible size: ${formatBytes(res.bytes)} (target was ${targetKb} KB)`);
+        }
+      } else {
+        const blob = await canvasToJpegBlob(canvas, 0.92);
+        downloadBlob(blob, `CSC_${this.presetId}_${targetDpi}dpi_${Date.now()}.jpg`);
+        toast.success(`Saved HD JPEG (${formatBytes(blob.size)})`);
+      }
+    } catch (err) {
+      toast.error(`JPEG export failed: ${err instanceof Error ? err.message : "Unknown error"}`);
+    }
+  }
+
+  async copyHdToClipboard(dpi?: number) {
+    const built = this.buildHdCanvas(dpi);
+    if (!built) return;
+    try {
+      const ok = await copyCanvasToClipboard(built.canvas);
+      if (ok) {
+        toast.success("Copied image to clipboard — paste anywhere with Ctrl+V");
+      } else {
+        toast.warning("Clipboard image copy isn't supported in this browser");
+      }
+    } catch {
+      toast.error("Could not copy image to clipboard");
+    }
   }
 
   exportHd(dpi?: number) {

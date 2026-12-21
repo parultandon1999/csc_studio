@@ -21,9 +21,11 @@ import {
   Plus,
   RotateCw,
   Copy,
-  Trash2,
+  FolderOpen,
   Grid2x2,
   Sparkles,
+  Trash2,
+  WifiOff,
   X,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
@@ -41,6 +43,8 @@ import { PaperSizeSelector } from "./PaperSizeSelector";
 import { PackingSelector } from "./PackingSelector";
 import { TileSourceSelector } from "./TileSourceSelector";
 import { AlignSelector } from "./AlignSelector";
+import { ProjectsModal } from "./ProjectsModal";
+import { formatBytes } from "@/lib/studio/export-utils";
 
 const FRAMES: Array<{ id: FrameId; label: string; hint: string }> = [
   { id: "none", label: "Clean edge", hint: "No frame" },
@@ -65,6 +69,10 @@ export function TopBar() {
   const [watermarkOpen, setWatermarkOpen] = useState(false);
   const [dpiOpen, setDpiOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [projectsOpen, setProjectsOpen] = useState(false);
+  const [exportOpen, setExportOpen] = useState(false);
+  const [sizeEst, setSizeEst] = useState<{ png: number; jpeg: number } | null>(null);
+  const [isOffline, setIsOffline] = useState(false);
   const [uploadHintDismissed, setUploadHintDismissed] = useState(false);
   const page = useStudio((s) => s.page);
   const theme = useStudio((s) => s.theme);
@@ -97,6 +105,31 @@ export function TopBar() {
       /* ignore */
     }
   };
+
+  useEffect(() => {
+    const sync = () => setIsOffline(navigator.onLine === false);
+    sync();
+    window.addEventListener("online", sync);
+    window.addEventListener("offline", sync);
+    return () => {
+      window.removeEventListener("online", sync);
+      window.removeEventListener("offline", sync);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!exportOpen || layerCount === 0) {
+      setSizeEst(null);
+      return;
+    }
+    let cancelled = false;
+    void studio.estimateHdSizes(exportDpi).then((res) => {
+      if (!cancelled) setSizeEst(res);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [exportOpen, exportDpi, layerCount]);
 
   useEffect(() => {
     try {
@@ -337,6 +370,22 @@ export function TopBar() {
 
           {/* Desktop/Tablet secondary actions */}
           <div className="hidden items-center gap-1 lg:flex">
+            {isOffline && (
+              <span
+                title="Offline — AI face scan & MODNet unavailable; local fallback active"
+                className="inline-flex h-6 items-center gap-1 rounded-full border border-warning/40 bg-warning/10 px-2 text-[10px] font-medium text-warning"
+              >
+                <WifiOff className="size-3" /> Offline
+              </span>
+            )}
+            <Button
+              size="icon-sm"
+              variant="ghost"
+              title="Saved customer jobs"
+              onClick={() => setProjectsOpen(true)}
+            >
+              <FolderOpen className="size-3.5" />
+            </Button>
             <Button
               size="icon-sm"
               variant="ghost"
@@ -762,9 +811,9 @@ export function TopBar() {
                   </Popover.Content>
                 </Popover.Portal>
               </Popover.Root>
-              <Popover.Root>
+              <Popover.Root open={exportOpen} onOpenChange={setExportOpen}>
                 <Popover.Trigger asChild>
-                  <Button size="icon-sm" variant="default" title="Export PNG / PDF / Share">
+                  <Button size="icon-sm" variant="default" title="Export PNG / JPEG / PDF / Copy / Share">
                     <Download className="size-3.5" />
                   </Button>
                 </Popover.Trigger>
@@ -773,7 +822,7 @@ export function TopBar() {
                     side="bottom"
                     align="end"
                     sideOffset={8}
-                    className="z-50 w-60 rounded-xl border border-border bg-card p-2 shadow-xl"
+                    className="z-50 w-64 rounded-xl border border-border bg-card p-2 shadow-[var(--shadow-floating)]"
                   >
                     <button
                       type="button"
@@ -781,11 +830,46 @@ export function TopBar() {
                       className="flex w-full items-center gap-2.5 rounded-lg p-2 text-left text-xs hover:bg-muted"
                     >
                       <Download className="size-4 text-primary" />
-                      <div>
-                        <div className="font-semibold">Save PNG ({exportDpi} DPI)</div>
-                        <div className="text-2xs text-muted-foreground">High quality image</div>
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center justify-between font-semibold">
+                          <span>Save PNG ({exportDpi} DPI)</span>
+                          {sizeEst && <span className="font-mono text-[10px] text-muted-foreground">{formatBytes(sizeEst.png)}</span>}
+                        </div>
+                        <div className="text-2xs text-muted-foreground">Lossless high quality</div>
                       </div>
                     </button>
+                    <button
+                      type="button"
+                      onClick={() => void studio.exportHdJpeg()}
+                      className="flex w-full items-center gap-2.5 rounded-lg p-2 text-left text-xs hover:bg-muted"
+                    >
+                      <Download className="size-4 text-primary" />
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center justify-between font-semibold">
+                          <span>Save JPEG ({exportDpi} DPI)</span>
+                          {sizeEst && <span className="font-mono text-[10px] text-muted-foreground">{formatBytes(sizeEst.jpeg)}</span>}
+                        </div>
+                        <div className="text-2xs text-muted-foreground">Standard portal upload</div>
+                      </div>
+                    </button>
+                    <div className="my-1.5 border-t border-border px-2 pt-2">
+                      <div className="mb-1.5 text-[10px] font-medium uppercase tracking-wider text-muted-foreground">
+                        Portal JPEG Size Cap
+                      </div>
+                      <div className="grid grid-cols-4 gap-1">
+                        {[20, 50, 100, 200].map((kb) => (
+                          <button
+                            key={kb}
+                            type="button"
+                            onClick={() => void studio.exportHdJpeg(kb)}
+                            title={`Auto-compress JPEG under ${kb} KB`}
+                            className="rounded-md border border-border bg-muted/40 py-1 font-mono text-[10px] font-semibold text-foreground transition-colors hover:border-primary hover:bg-accent"
+                          >
+                            &lt;{kb}K
+                          </button>
+                        ))}
+                      </div>
+                    </div>
                     <button
                       type="button"
                       onClick={() => void studio.exportHdPdf()}
@@ -795,6 +879,17 @@ export function TopBar() {
                       <div>
                         <div className="font-semibold">Save PDF (Exact mm)</div>
                         <div className="text-2xs text-muted-foreground">True physical print size</div>
+                      </div>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void studio.copyHdToClipboard()}
+                      className="flex w-full items-center gap-2.5 rounded-lg p-2 text-left text-xs hover:bg-muted"
+                    >
+                      <Copy className="size-4 text-primary" />
+                      <div>
+                        <div className="font-semibold">Copy Image</div>
+                        <div className="text-2xs text-muted-foreground">Paste in WhatsApp or portal</div>
                       </div>
                     </button>
                     <button
@@ -848,6 +943,7 @@ export function TopBar() {
           onClose={() => useStudio.getState().patch({ settingsOpen: false })}
         />
       )}
+      <ProjectsModal open={projectsOpen} onClose={() => setProjectsOpen(false)} />
     </header>
   );
 }

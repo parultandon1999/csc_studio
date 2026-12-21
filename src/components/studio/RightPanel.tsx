@@ -1,11 +1,15 @@
-import type { ReactNode } from "react";
-import { ChevronDown, ChevronUp, Eye, EyeOff, Lock, Sparkles, Trash2, Unlock } from "lucide-react";
+import { useState, type ReactNode } from "react";
+import { ChevronDown, ChevronUp, Eye, EyeOff, FolderArchive, Layers, Lock, PenTool, ScanLine, Shirt, Sparkles, Trash2, Unlock } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { studio } from "@/lib/studio/engine";
 import { COLOR_PRESETS, formatSize } from "@/lib/studio/presets";
+import { SUIT_OVERLAYS } from "@/lib/studio/suit-overlays";
 import { useStudio, type SidebarTab } from "@/lib/studio/store";
 import { cn } from "@/lib/utils";
+import { PerspectiveModal } from "./PerspectiveModal";
+import { ComboModal } from "./ComboModal";
+import { BatchModal } from "./BatchModal";
 
 export function RightPanel() {
   const tab = useStudio((s) => s.sidebar);
@@ -40,6 +44,9 @@ export function RightPanel() {
 }
 
 function AdjustPane() {
+  const [deskewOpen, setDeskewOpen] = useState(false);
+  const [comboOpen, setComboOpen] = useState(false);
+  const [batchOpen, setBatchOpen] = useState(false);
   const selected = useStudio((s) => s.layers.find((l) => l.id === s.selectedId));
   const layers = useStudio((s) => s.layers);
   const a = selected?.adjustments;
@@ -107,7 +114,7 @@ function AdjustPane() {
         </div>
       </Field>
 
-      <div className="grid grid-cols-2 gap-2">
+      <div className="grid grid-cols-2 gap-1.5">
         <Button 
           size="sm" 
           variant="outline" 
@@ -124,7 +131,63 @@ function AdjustPane() {
         >
           Doc contrast
         </Button>
+        <Button
+          size="sm"
+          variant="outline"
+          className="gap-1"
+          onClick={() => void studio.cleanSignatureActive()}
+          title="Turns signature photos into pure white paper + crisp dark ink"
+        >
+          <PenTool className="size-3" /> Clean sign
+        </Button>
+        <Button
+          size="sm"
+          variant="outline"
+          className="gap-1"
+          onClick={() => setDeskewOpen(true)}
+          title="Drag 4 corners to flatten a tilted document or ID card"
+        >
+          <ScanLine className="size-3" /> Deskew 4-pt
+        </Button>
+        <Button
+          size="sm"
+          variant="outline"
+          className="gap-1"
+          onClick={() => setComboOpen(true)}
+          title="Export Photo + Signature combined or separately for exam portals"
+        >
+          <Layers className="size-3" /> Photo+Sign
+        </Button>
+        <Button
+          size="sm"
+          variant="outline"
+          className="gap-1"
+          onClick={() => setBatchOpen(true)}
+          title="Batch-process all visible photos as ZIP or send to print sheet"
+        >
+          <FolderArchive className="size-3" /> Batch ZIP
+        </Button>
       </div>
+
+      <Field label="Formal attire overlay">
+        <div className="flex flex-wrap gap-1">
+          {SUIT_OVERLAYS.map((suit) => (
+            <button
+              key={suit.id}
+              type="button"
+              onClick={() => void studio.addSuitOverlay(suit)}
+              className="inline-flex h-6 items-center gap-1 rounded-md border border-border bg-background px-2 text-[10.5px] font-medium text-foreground transition-colors hover:bg-muted"
+            >
+              <Shirt className="size-3 opacity-70" />
+              {suit.label}
+            </button>
+          ))}
+        </div>
+      </Field>
+
+      <PerspectiveModal open={deskewOpen} onClose={() => setDeskewOpen(false)} />
+      <ComboModal open={comboOpen} onClose={() => setComboOpen(false)} />
+      <BatchModal open={batchOpen} onClose={() => setBatchOpen(false)} />
 
       <SliderRow label="Brightness" value={a.brightness} min={40} max={180} suffix="%" onChange={(v) => studio.setAdjustment("brightness", v)} />
       <SliderRow label="Contrast" value={a.contrast} min={40} max={180} suffix="%" onChange={(v) => studio.setAdjustment("contrast", v)} />

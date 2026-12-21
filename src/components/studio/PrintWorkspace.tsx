@@ -11,6 +11,7 @@ import {
   ChevronDown,
   ChevronUp,
   Circle,
+  CreditCard,
   Download,
   FileDown,
   Grid3x3,
@@ -18,12 +19,27 @@ import {
   Maximize2,
   Minus,
   Plus,
+  Receipt,
   RectangleHorizontal,
   Share2,
   Shrink,
   Sparkles,
+  Trash2,
   UnfoldHorizontal,
 } from "lucide-react";
+import { toast } from "sonner";
+import {
+  addPrintJob,
+  clearPrintJobs,
+  exportJobsCsv,
+  isToday,
+  loadPrintJobs,
+  openReceiptWindow,
+  removePrintJob,
+  type PrintJobRecord,
+} from "@/lib/studio/billing";
+import { CanvasContextMenu } from "./CanvasContextMenu";
+import { PrintContextBar } from "./PrintContextBar";
 import { Button } from "@/components/ui/button";
 import { studio } from "@/lib/studio/engine";
 import { resolvePaper, mmToPx } from "@/lib/studio/presets";
@@ -51,6 +67,7 @@ export function PrintWorkspace() {
   // Memoize zoom display to reduce re-render cost
   const zoomDisplay = Math.round(printZoom * 100);
   const hasTiles = tiles.length > 0;
+  const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number } | null>(null);
 
   useEffect(() => {
     const stage = stageRef.current;
@@ -104,15 +121,21 @@ export function PrintWorkspace() {
         </div>
       )}
 
-      <main
-        ref={stageRef}
-        id="print-stage"
-        className="relative flex h-full min-h-0 w-full min-w-0 flex-1 items-center justify-center overflow-hidden bg-stage p-3 touch-none sm:p-6 lg:p-8"
-        onDoubleClick={(e) => {
-          if (e.target === e.currentTarget) studio.fitPrintView();
-        }}
-        onWheel={(e) => studio.onPrintWheel(e.nativeEvent)}
-      >
+      <div className="flex h-full min-h-0 w-full min-w-0 flex-1 flex-col overflow-hidden">
+        <PrintContextBar />
+        <main
+          ref={stageRef}
+          id="print-stage"
+          className="relative flex h-full min-h-0 w-full min-w-0 flex-1 items-center justify-center overflow-hidden bg-stage p-3 touch-none sm:p-6 lg:p-8"
+          onDoubleClick={(e) => {
+            if (e.target === e.currentTarget) studio.fitPrintView();
+          }}
+          onContextMenu={(e) => {
+            e.preventDefault();
+            setCtxMenu({ x: e.clientX, y: e.clientY });
+          }}
+          onWheel={(e) => studio.onPrintWheel(e.nativeEvent)}
+        >
         <div
           id="print-paper-wrap"
           className="relative shrink-0 origin-center will-change-transform"
@@ -225,7 +248,16 @@ export function PrintWorkspace() {
             100%
           </Button>
         </div>
+        {ctxMenu && (
+          <CanvasContextMenu
+            mode="print"
+            x={ctxMenu.x}
+            y={ctxMenu.y}
+            onClose={() => setCtxMenu(null)}
+          />
+        )}
       </main>
+      </div>
     </div>
   );
 }
@@ -246,6 +278,21 @@ export const PrintSidebar = memo(function PrintSidebar() {
   
   const [billExpanded, setBillExpanded] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
+  const [jobs, setJobs] = useState<PrintJobRecord[]>([]);
+  const [jobNote, setJobNote] = useState("");
+  const [upiId, setUpiId] = useState("");
+  const [gstPercent, setGstPercent] = useState(0);
+  const paperId = useStudio((s) => s.paperId);
+  const customPaperWMm = useStudio((s) => s.customPaperWMm);
+  const customPaperHMm = useStudio((s) => s.customPaperHMm);
+
+  useEffect(() => {
+    setJobs(loadPrintJobs());
+  }, []);
+
+  const todayJobs = jobs.filter((j) => isToday(j.timestamp));
+  const todayTotal = todayJobs.reduce((sum, j) => sum + j.amount, 0);
+  const paperLabel = resolvePaper(paperId, customPaperWMm, customPaperHMm).short;
   
   const hasSelection = selectedTileIds.length > 0;
   const hasTiles = tiles.length > 0;
@@ -279,14 +326,25 @@ export const PrintSidebar = memo(function PrintSidebar() {
           </button>
         </div>
 
-        <Button
-          size="sm"
-          className="w-full gap-1.5"
-          onClick={() => studio.maxYield()}
-          title="Packs maximum possible photos using upright, rotated, or mixed-strip layout"
-        >
-          <Sparkles className="size-3.5" /> Auto-fill Max
-        </Button>
+        <div className="grid grid-cols-2 gap-1.5">
+          <Button
+            size="sm"
+            className="w-full gap-1"
+            onClick={() => studio.maxYield()}
+            title="Packs maximum possible photos using upright, rotated, or mixed-strip layout"
+          >
+            <Sparkles className="size-3" /> Auto-fill Max
+          </Button>
+          <Button
+            size="sm"
+            variant="outline"
+            className="w-full gap-1"
+            onClick={() => studio.printIdCardPair()}
+            title="Place Aadhaar / PAN Front & Back at exact CR80 (85.6 × 54 mm) scale"
+          >
+            <CreditCard className="size-3" /> ID Front+Back
+          </Button>
+        </div>
 
         <div className="grid grid-cols-3 gap-1.5">
           <Button
@@ -486,6 +544,143 @@ export const PrintSidebar = memo(function PrintSidebar() {
               />
               Print shop footer on sheet
             </label>
+
+            {/* Job log & printable receipt */}
+            <div className="space-y-2 border-t border-border pt-2.5">
+              <input
+                value={jobNote}
+                placeholder="Customer / job note (optional)"
+                className="w-full rounded-lg border border-input bg-background px-2 py-1 text-[11px]"
+                onChange={(e) => setJobNote(e.target.value)}
+              />
+              <div className="grid grid-cols-3 gap-1.5">
+                <input
+                  value={upiId}
+                  placeholder="UPI ID (receipt)"
+                  className="col-span-2 rounded-lg border border-input bg-background px-2 py-1 text-[11px]"
+                  onChange={(e) => setUpiId(e.target.value)}
+                />
+                <input
+                  type="number"
+                  min={0}
+                  max={28}
+                  value={gstPercent || ""}
+                  placeholder="GST%"
+                  className="rounded-lg border border-input bg-background px-2 py-1 font-mono text-[11px]"
+                  onChange={(e) => setGstPercent(Number(e.target.value) || 0)}
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-1.5">
+                <Button
+                  size="sm"
+                  disabled={!hasTiles}
+                  onClick={() => {
+                    const next = addPrintJob({
+                      paper: paperLabel,
+                      tiles: tiles.length,
+                      rate: shop.rate,
+                      amount: bill,
+                      note: jobNote.trim() || undefined,
+                    });
+                    setJobs(next);
+                    setJobNote("");
+                    toast.success(`Logged ₹${bill.toFixed(2)}`);
+                  }}
+                >
+                  Save to log
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={!hasTiles && todayJobs.length === 0}
+                  className="gap-1"
+                  onClick={() => {
+                    const list = hasTiles
+                      ? [
+                          {
+                            id: "current",
+                            timestamp: Date.now(),
+                            paper: paperLabel,
+                            tiles: tiles.length,
+                            rate: shop.rate,
+                            amount: bill,
+                            note: jobNote.trim() || undefined,
+                          },
+                        ]
+                      : todayJobs;
+                    const ok = openReceiptWindow(
+                      shop,
+                      list,
+                      hasTiles ? "Customer Receipt" : "Today's Summary",
+                      { upiId: upiId.trim() || undefined, gstPercent },
+                    );
+                    if (!ok) toast.warning("Allow pop-ups to print receipt");
+                  }}
+                >
+                  <Receipt className="size-3" /> Receipt
+                </Button>
+              </div>
+              {jobs.length > 0 && (
+                <div className="space-y-1.5 pt-1">
+                  <div className="flex items-center justify-between text-[10.5px]">
+                    <span className="font-medium text-muted-foreground">
+                      Today: {todayJobs.length} job{todayJobs.length !== 1 ? "s" : ""} ·{" "}
+                      <span className="font-mono font-semibold text-success">₹{todayTotal.toFixed(0)}</span>
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          exportJobsCsv(jobs);
+                          toast.success("Exported job log CSV");
+                        }}
+                        className="text-primary hover:underline"
+                      >
+                        CSV
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          clearPrintJobs();
+                          setJobs([]);
+                          toast.message("Job log cleared");
+                        }}
+                        className="text-muted-foreground hover:text-destructive"
+                      >
+                        Clear
+                      </button>
+                    </div>
+                  </div>
+                  <div className="thin-scroll max-h-32 space-y-1 overflow-y-auto">
+                    {jobs.slice(0, 8).map((j) => (
+                      <div
+                        key={j.id}
+                        className="flex items-center justify-between gap-1.5 rounded-md border border-border bg-card px-2 py-1 text-[10.5px]"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="truncate font-medium">
+                            {j.paper} · {j.tiles}
+                            {j.note ? ` · ${j.note}` : ""}
+                          </div>
+                          <div className="text-[9.5px] text-muted-foreground">
+                            {new Date(j.timestamp).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
+                          </div>
+                        </div>
+                        <span className="font-mono font-semibold text-success">₹{j.amount.toFixed(0)}</span>
+                        <button
+                          type="button"
+                          onClick={() => setJobs(removePrintJob(j.id))}
+                          title="Delete entry"
+                          className="text-muted-foreground hover:text-destructive"
+                        >
+                          <Trash2 className="size-3" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
           </div>
         )}
       </div>

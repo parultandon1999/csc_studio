@@ -19,6 +19,7 @@ const formatSizeInches = (w: number, h: number): string => {
 export function PresetSelector() {
   const [open, setOpen] = useState(false);
   const [newName, setNewName] = useState("");
+  const [category, setCategory] = useState<"all" | "id" | "portal" | "visa" | "doc">("all");
   const presetId = useStudio((s) => s.presetId);
   const canvasW = useStudio((s) => s.canvasW);
   const canvasH = useStudio((s) => s.canvasH);
@@ -78,11 +79,11 @@ export function PresetSelector() {
         <button
           type="button"
           title="Standard & Saved Presets"
-          className="flex h-8 items-center gap-1.5 rounded-lg border border-border bg-background px-2.5 text-xs font-medium transition-colors hover:bg-muted"
+          className="flex h-7 items-center gap-1.5 rounded-md border border-border bg-background px-2 text-[11px] font-medium transition-colors hover:bg-muted"
         >
-          <Ruler className="size-3.5 text-muted-foreground" />
+          <Ruler className="size-3 text-muted-foreground" />
           <span className="hidden sm:inline">{buttonLabel}</span>
-          <span className="hidden font-mono text-2xs text-muted-foreground lg:inline">
+          <span className="hidden font-mono text-[10px] text-muted-foreground lg:inline">
             {displaySize}
           </span>
         </button>
@@ -103,8 +104,34 @@ export function PresetSelector() {
             </div>
           </div>
 
-          <div className="thin-scroll max-h-[340px] overflow-y-auto p-2">
-            {PRESET_LIST.map((preset) => {
+          <div className="flex gap-1 border-b border-border px-2 py-1.5">
+            {(
+              [
+                ["all", "All"],
+                ["id", "ID"],
+                ["portal", "Portal"],
+                ["visa", "Visa"],
+                ["doc", "Doc"],
+              ] as const
+            ).map(([id, label]) => (
+              <button
+                key={id}
+                type="button"
+                onClick={() => setCategory(id)}
+                className={cn(
+                  "rounded-md px-2 py-0.5 text-[10px] font-medium transition-colors",
+                  category === id
+                    ? "bg-primary text-primary-foreground"
+                    : "text-muted-foreground hover:bg-muted hover:text-foreground",
+                )}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+
+          <div className="thin-scroll max-h-[320px] overflow-y-auto p-2">
+            {PRESET_LIST.filter((p) => category === "all" || p.category === category).map((preset) => {
               const wInches = cmToInches(preset.cmW);
               const hInches = cmToInches(preset.cmH);
 
@@ -114,23 +141,28 @@ export function PresetSelector() {
                   type="button"
                   onClick={() => handlePresetSelect(preset.id)}
                   className={cn(
-                    "w-full rounded-lg p-2.5 text-left transition-colors",
+                    "w-full rounded-lg p-2 text-left transition-colors",
                     presetId === preset.id ? "bg-accent" : "hover:bg-muted",
                   )}
                 >
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
                         <div className="text-xs font-semibold text-foreground">{preset.name}</div>
+                        {preset.kbLimit && (
+                          <span className="rounded bg-primary/10 px-1 py-px font-mono text-[9px] font-semibold text-primary">
+                            &lt;{preset.kbLimit}KB
+                          </span>
+                        )}
                         {presetId === preset.id && <Check className="size-3.5 shrink-0 text-ring" />}
                       </div>
-                      <div className="mt-0.5 text-2xs text-muted-foreground">{preset.note}</div>
+                      <div className="mt-0.5 text-[10.5px] text-muted-foreground">{preset.note}</div>
                     </div>
                     <div className="shrink-0 text-right">
-                      <div className="text-xs font-medium text-foreground">
+                      <div className="text-[11px] font-medium text-foreground">
                         {wInches}×{hInches}"
                       </div>
-                      <div className="mt-0.5 font-mono text-2xs text-muted-foreground">
+                      <div className="mt-0.5 font-mono text-[10px] text-muted-foreground">
                         {preset.w}×{preset.h}px
                       </div>
                     </div>

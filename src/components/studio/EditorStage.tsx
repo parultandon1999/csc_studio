@@ -1,10 +1,12 @@
-import { useEffect, useRef, type RefObject } from "react";
-import { Minus, Plus, SplitSquareHorizontal } from "lucide-react";
+import { useEffect, useRef, useState, type RefObject } from "react";
+import { Minus, MoveHorizontal, Plus, SplitSquareHorizontal } from "lucide-react";
 import { studio } from "@/lib/studio/engine";
 import { useStudio } from "@/lib/studio/store";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { StageRulers } from "./Ruler";
+import { CanvasContextMenu } from "./CanvasContextMenu";
+import { PerspectiveModal } from "./PerspectiveModal";
 
 export function EditorStage() {
   const hostRef = useRef<HTMLElement>(null);
@@ -19,6 +21,10 @@ export function EditorStage() {
   const selectedId = useStudio((s) => s.selectedId);
   const tool = useStudio((s) => s.tool);
   const compareOriginal = useStudio((s) => s.compareOriginal);
+  const compareSplit = useStudio((s) => s.compareSplit);
+  const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number } | null>(null);
+  const [deskewOpen, setDeskewOpen] = useState(false);
+  const wipeDragRef = useRef(false);
   const selectedLayer = layers.find((l) => l.id === selectedId);
   const effectiveDpi = selectedLayer?.effectiveDpi;
 
@@ -58,6 +64,10 @@ export function EditorStage() {
         onDoubleClick={(e) => {
           if (e.target === e.currentTarget) studio.fitView();
         }}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          setCtxMenu({ x: e.clientX, y: e.clientY });
+        }}
         onDragOver={(e) => e.preventDefault()}
         onDrop={(e) => {
           e.preventDefault();
@@ -71,6 +81,36 @@ export function EditorStage() {
             id="overlay-canvas"
             className="absolute inset-0 cursor-default touch-none select-none"
           />
+          {compareOriginal && (
+            <div
+              onPointerDown={(e) => {
+                e.stopPropagation();
+                wipeDragRef.current = true;
+                (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+              }}
+              onPointerMove={(e) => {
+                if (!wipeDragRef.current || !wrapRef.current) return;
+                e.stopPropagation();
+                const rect = wrapRef.current.getBoundingClientRect();
+                if (rect.width < 1) return;
+                studio.setCompareSplit((e.clientX - rect.left) / rect.width);
+              }}
+              onPointerUp={(e) => {
+                wipeDragRef.current = false;
+                try {
+                  (e.currentTarget as HTMLElement).releasePointerCapture(e.pointerId);
+                } catch {
+                  /* ignore */
+                }
+              }}
+              style={{ left: `${compareSplit * 100}%` }}
+              className="absolute inset-y-0 z-20 w-0.5 -translate-x-1/2 cursor-ew-resize touch-none bg-white shadow-[0_0_0_1px_rgba(0,0,0,0.4)]"
+            >
+              <div className="absolute top-1/2 left-1/2 flex size-7 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border border-border bg-card text-foreground shadow-md">
+                <MoveHorizontal className="size-3.5" />
+              </div>
+            </div>
+          )}
         </div>
         {showMeasurementRulers && (
           <StageRulers
@@ -135,11 +175,13 @@ export function EditorStage() {
         {compareOriginal && (
           <div
             className={cn(
-              "pointer-events-none absolute left-1/2 z-20 -translate-x-1/2 rounded-full bg-foreground/85 px-3 py-1 text-2xs font-semibold tracking-wide text-background shadow-md",
+              "pointer-events-none absolute left-1/2 z-20 flex -translate-x-1/2 items-center gap-2 rounded-full bg-foreground/85 px-3 py-1 text-2xs font-semibold tracking-wide text-background shadow-md",
               showMeasurementRulers ? "top-8" : "top-3",
             )}
           >
-            ORIGINAL PHOTO
+            <span>ORIGINAL</span>
+            <span className="opacity-50">|</span>
+            <span>EDITED</span>
           </div>
         )}
 
@@ -174,6 +216,16 @@ export function EditorStage() {
           </p>
         )}
         <StageBinder mainRef={mainRef} overlayRef={overlayRef} wrapRef={wrapRef} />
+        {ctxMenu && (
+          <CanvasContextMenu
+            mode="editor"
+            x={ctxMenu.x}
+            y={ctxMenu.y}
+            onClose={() => setCtxMenu(null)}
+            onOpenDeskew={() => setDeskewOpen(true)}
+          />
+        )}
+        <PerspectiveModal open={deskewOpen} onClose={() => setDeskewOpen(false)} />
       </main>
 
       <div className="hidden h-15 shrink-0 items-center gap-2 overflow-x-auto border-t border-border bg-card px-3.5 md:flex">
