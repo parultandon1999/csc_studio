@@ -4895,9 +4895,10 @@ export class StudioEngine {
   }
 
   /**
-   * One-click intelligent pipeline: detects whether each visible photo is a
-   * portrait/passport photo or a document/ID scan and applies the best preset,
-   * alignment, straightening, and enhancement automatically.
+   * One-click intelligent pipeline: detects whether each visible layer is a
+   * portrait/passport photo, document/ID scan, or handwritten signature, and
+   * applies the optimal enhancement, straightening & cleanup strictly WITHIN
+   * the user's current canvas size and manual layer size/position.
    */
   async magicAutoProcess() {
     const visible = this.layers.filter((l) => l.visible);
@@ -4915,50 +4916,42 @@ export class StudioEngine {
       this.pushUndo("Magic Auto");
       let portraitCount = 0;
       let docCount = 0;
+      let signCount = 0;
       let straightenedCount = 0;
       const canTryFaceAI = typeof navigator === "undefined" || navigator.onLine !== false;
 
-      // Determine primary preset adjustment if there is a single active layer
+      // Always keep the user's chosen canvas size & preset untouched
+      const keepW = this.canvasW;
+      const keepH = this.canvasH;
+
       const primary = visible[visible.length - 1];
       const primaryStats = this.analyzeLayerContent(primary.current, primary.filename);
-      const primaryAspect = primary.current.width / Math.max(1, primary.current.height);
+      const primaryIsSignHint =
+        /sign(ature)?/.test(primary.filename.toLowerCase()) ||
+        (primaryStats.whiteShare > 0.68 &&
+          primaryStats.avgSat < 0.14 &&
+          primaryStats.skinShare < 0.05 &&
+          primary.w / Math.max(1, primary.h) > 1.5);
 
-      let primaryFace: Awaited<ReturnType<typeof detectFace>> | null = null;
-      if (canTryFaceAI && !primaryStats.isDocHint) {
+      if (canTryFaceAI && !primaryStats.isDocHint && !primaryIsSignHint) {
         try {
           await initializeFaceDetector();
-          primaryFace = await detectFace(primary.current, primary.current.width, primary.current.height);
         } catch {
-          primaryFace = null;
-        }
-      }
-
-      const primaryIsDoc =
-        primaryStats.isDocHint ||
-        (!primaryFace?.detected && primaryStats.skinShare < 0.08 && (primaryAspect > 1.3 || primaryStats.whiteShare > 0.35));
-
-      if (visible.length === 1) {
-        if (primaryIsDoc) {
-          const targetPreset: PresetId = primaryAspect >= 1.28 ? "pvc_id" : "a4_scan";
-          const preset = PRESETS[targetPreset];
-          this.presetId = targetPreset;
-          this.applyCanvasSize(preset.w, preset.h, false);
-          this.showGuide = false;
-        } else {
-          if (this.presetId === "pvc_id" || this.presetId === "a4_scan" || this.presetId === "signature") {
-            const preset = PRESETS.passport_in;
-            this.presetId = "passport_in";
-            this.applyCanvasSize(preset.w, preset.h, false);
-          }
-          this.showGuide = true;
+          /* continue with local histogram analysis */
         }
       }
 
       for (const l of visible) {
         const stats = l.id === primary.id ? primaryStats : this.analyzeLayerContent(l.current, l.filename);
-        let faceRes = l.id === primary.id ? primaryFace : null;
+        const layerAspect = l.w / Math.max(1, l.h);
+        const nameLower = l.filename.toLowerCase();
+        const isSignatureHint =
+          this.presetId === "signature" ||
+          /sign(ature)?/.test(nameLower) ||
+          (stats.whiteShare > 0.68 && stats.avgSat < 0.14 && stats.skinShare < 0.05 && layerAspect > 1.5);
 
-        if (l.id !== primary.id && canTryFaceAI && !stats.isDocHint) {
+        let faceRes: Awaited<ReturnType<typeof detectFace>> | null = null;
+        if (canTryFaceAI && !stats.isDocHint && !isSignatureHint) {
           try {
             faceRes = await detectFace(l.current, l.current.width, l.current.height);
           } catch {
@@ -4966,22 +4959,72 @@ export class StudioEngine {
           }
         }
 
-        const imgAspect = l.current.width / Math.max(1, l.current.height);
+        // Preserve user's exact manual layer dimensions & placement
+        const savedX = l.x;
+        const savedY = l.y;
+        const savedW = l.w;
+        const savedH = l.h;
+
+        if (isSignatureHint && !faceRes?.detected) {
+          signCount++;
+          // Clean paper background to pure white + crisp dark ink while preserving size/position
+          const src = l.current;
+          const sc = document.createElement("canvas");
+          sc.width = src.width;
+          sc.height = src.height;
+          const sctx = sc.getContext("2d", { willReadFrequently: true });
+          if (sctx) {
+            sctx.drawImage(src, 0, 0);
+            const id = sctx.getImageData(0, 0, sc.width, sc.height);
+            const d = id.data;
+            const samples: number[] = [];
+            const step = Math.max(1, Math.floor((sc.width * sc.height) / 4000));
+            for (let p = 0; p < sc.width * sc.height; p += step) {
+              const i = p * 4;
+              samples.push(0.2126 * d[i] + 0.7152 * d[i + 1] + 0.0722 * d[i + 2]);
+            }
+            samples.sort((a, b) => a - b);
+            const paperLum = samples[Math.floor(samples.length * 0.78)] ?? 200;
+            const whiteCut = Math.max(115, paperLum * 0.84);
+            const darkCut = Math.max(30, whiteCut * 0.56);
+            for (let i = 0; i < d.length; i += 4) {
+              const r = d[i], g = d[i + 1], b = d[i + 2];
+              const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+              if (lum >= whiteCut) {
+                d[i] = 255; d[i + 1] = 255; d[i + 2] = 255; d[i + 3] = 255;
+              } else if (lum <= darkCut) {
+                const darken = Math.max(0.15, lum / Math.max(1, darkCut));
+                d[i] = Math.round(r * darken * 0.55);
+                d[i + 1] = Math.round(g * darken * 0.55);
+                d[i + 2] = Math.round(b * darken * 0.65);
+                d[i + 3] = 255;
+              } else {
+                const t = (lum - darkCut) / Math.max(1, whiteCut - darkCut);
+                d[i] = Math.round(r + (255 - r) * t);
+                d[i + 1] = Math.round(g + (255 - g) * t);
+                d[i + 2] = Math.round(b + (255 - b) * t);
+                d[i + 3] = 255;
+              }
+            }
+            sctx.putImageData(id, 0, 0);
+            l.current = await canvasToImage(sc);
+            l.strokes = [];
+            clearBgRemovalCache(l);
+          }
+          l.adjustments = cloneAdj();
+          l.faceDetected = false;
+          l.x = savedX; l.y = savedY; l.w = savedW; l.h = savedH;
+          this.invalidateLayerFilterCache(l.id);
+          continue;
+        }
+
         const isDoc =
           faceRes?.detected
             ? false
-            : stats.isDocHint || (stats.skinShare < 0.08 && (imgAspect > 1.3 || stats.whiteShare > 0.35));
+            : stats.isDocHint || (stats.skinShare < 0.08 && (layerAspect > 1.3 || stats.whiteShare > 0.35));
 
         if (isDoc) {
           docCount++;
-          // Fit cleanly with small margin inside canvas
-          const scale = Math.min(this.canvasW / Math.max(1, l.current.width), this.canvasH / Math.max(1, l.current.height));
-          l.w = Math.round(l.current.width * scale * 0.96);
-          l.h = Math.round(l.current.height * scale * 0.96);
-          l.x = Math.round((this.canvasW - l.w) / 2);
-          l.y = Math.round((this.canvasH - l.h) / 2);
-          l.aspect = l.w / Math.max(1, l.h);
-
           // Adaptive document clarity: lift dull paper, sharpen text contrast, cut yellow cast
           const brightness = Math.round(Math.max(106, Math.min(138, 110 + Math.max(0, 190 - stats.p95) * 0.45)));
           const contrast = Math.round(Math.max(122, Math.min(156, 128 + (220 - stats.range) * 0.25)));
@@ -4993,6 +5036,8 @@ export class StudioEngine {
             smoothing: 0,
           };
           l.faceDetected = false;
+          // Keep user's exact size and placement
+          l.x = savedX; l.y = savedY; l.w = savedW; l.h = savedH;
           this.invalidateLayerFilterCache(l.id);
         } else {
           portraitCount++;
@@ -5037,55 +5082,57 @@ export class StudioEngine {
             }
           }
 
-          // Cover-fit portrait cleanly onto preset frame
-          const scale = Math.max(this.canvasW / Math.max(1, l.current.width), this.canvasH / Math.max(1, l.current.height));
-          l.w = Math.round(l.current.width * scale);
-          l.h = Math.round(l.current.height * scale);
-          l.x = Math.round((this.canvasW - l.w) / 2);
-          l.y = Math.round((this.canvasH - l.h) / 2);
-          l.aspect = l.w / Math.max(1, l.h);
+          // Keep exact manual dimensions
+          l.w = savedW;
+          l.h = savedH;
+          l.x = savedX;
+          l.y = savedY;
 
-          // Align eyes inside passport oval guide if detected
-          if (l.faceDetected && l.faceLandmarks && l.current.width > 0 && l.current.height > 0) {
+          // Only gently nudge eyes to the guide oval inside the current canvas when layer already spans the canvas
+          const spansCanvas = savedW >= keepW * 0.92 && savedH >= keepH * 0.92;
+          if (spansCanvas && l.faceDetected && l.faceLandmarks && l.current.width > 0 && l.current.height > 0) {
             const preset = GUIDE_PRESETS[this.guidePreset];
-            const aspectRatio = this.canvasW / Math.max(1, this.canvasH);
+            const aspectRatio = keepW / Math.max(1, keepH);
             const f = aspectRatio > 0.9 ? 0.85 : 1;
-            const faceY = this.canvasH * preset.faceTopInset * f;
-            const faceH = this.canvasH * (1 - (preset.faceTopInset + preset.faceBottomInset) * f);
+            const faceY = keepH * preset.faceTopInset * f;
+            const faceH = keepH * (1 - (preset.faceTopInset + preset.faceBottomInset) * f);
             const targetEyeY = faceY + faceH * preset.eyeLinePosition;
             const eyeImgX = (l.faceLandmarks.leftEye.x + l.faceLandmarks.rightEye.x) / 2;
             const eyeImgY = (l.faceLandmarks.leftEye.y + l.faceLandmarks.rightEye.y) / 2;
             const layerEyeX = l.x + (eyeImgX / l.current.width) * l.w;
             const layerEyeY = l.y + (eyeImgY / l.current.height) * l.h;
-            l.x += this.canvasW / 2 - layerEyeX;
-            l.y += targetEyeY - layerEyeY;
-            l.x = Math.max(this.canvasW - l.w, Math.min(0, l.x));
-            l.y = Math.max(this.canvasH - l.h, Math.min(0, l.y));
+            l.x = Math.round(Math.max(keepW - l.w, Math.min(0, l.x + (keepW / 2 - layerEyeX))));
+            l.y = Math.round(Math.max(keepH - l.h, Math.min(0, l.y + (targetEyeY - layerEyeY))));
           }
 
-          // Smart exposure & color balance (gentle studio portrait polish)
+          // Adaptive portrait exposure, contrast, white balance & natural skin tone saturation
           l.adjustments = {
-            brightness: Math.round(Math.max(88, Math.min(132, 100 + (138 - stats.meanL) * 0.5))),
-            contrast: Math.round(Math.max(96, Math.min(126, 100 + (195 - stats.range) * 0.2))),
+            brightness: Math.round(Math.max(88, Math.min(134, 100 + (138 - stats.meanL) * 0.52))),
+            contrast: Math.round(Math.max(96, Math.min(128, 100 + (195 - stats.range) * 0.22))),
             warmth: Math.round(Math.max(-18, Math.min(18, (stats.avgB - stats.avgR) * 0.18))),
-            saturation: Math.round(Math.max(96, Math.min(114, stats.range < 130 ? 110 : 103))),
+            saturation: Math.round(Math.max(96, Math.min(115, stats.range < 130 ? 110 : 103))),
             smoothing: 0,
           };
           this.invalidateLayerFilterCache(l.id);
         }
       }
 
+      if (visible.length === 1) {
+        if (portraitCount > 0) this.showGuide = true;
+        else if (docCount > 0 || signCount > 0) this.showGuide = false;
+      }
+
       this.invalidateCache();
-      this.fitView();
       this.renderAll();
       this.sync();
 
       const parts: string[] = [];
-      if (portraitCount > 0) parts.push(`${portraitCount} portrait${portraitCount > 1 ? "s" : ""} aligned & enhanced`);
-      if (docCount > 0) parts.push(`${docCount} document${docCount > 1 ? "s" : ""} cleaned & fitted`);
+      if (portraitCount > 0) parts.push(`${portraitCount} portrait${portraitCount > 1 ? "s" : ""} enhanced`);
+      if (docCount > 0) parts.push(`${docCount} document${docCount > 1 ? "s" : ""} cleaned`);
+      if (signCount > 0) parts.push(`${signCount} signature${signCount > 1 ? "s" : ""} whitened`);
       if (straightenedCount > 0) parts.push(`${straightenedCount} straightened`);
 
-      toast.success(`Magic complete: ${parts.join(", ")}`, {
+      toast.success(`Magic (${keepW}×${keepH} px): ${parts.join(", ")}`, {
         action:
           portraitCount > 0
             ? {
