@@ -936,9 +936,9 @@ export class StudioEngine {
   setPage(page: PageId) {
     this.page = page;
     if (page === "print") {
-      const needsRepack = this.tiles.length === 0 || this.tiles.some((t) => t.w !== this.canvasW || t.h !== this.canvasH);
-
-      if (needsRepack) {
+      // Preserve existing print sheet layout (rotations, resizes, mixed packing, ID pairs, custom positions).
+      // Only auto-pack when the sheet is completely empty AND the user has photos imported.
+      if (this.tiles.length === 0 && this.layers.length > 0) {
         this.repackPrint();
       } else {
         this.renderPrint();
@@ -980,7 +980,9 @@ export class StudioEngine {
     if (active) this.fitLayer(active, "contain");
     this.resetView();
     this.resetCrop();
-    this.repackPrint();
+    if (this.tiles.length > 0 && !this.tilesModified) {
+      this.repackPrint();
+    }
     this.renderAll();
     this.sync();
     toast.message(`Preset: ${preset.name}`);
@@ -4168,7 +4170,9 @@ export class StudioEngine {
         customPresetH: this.canvasH,
       });
       this.resetCrop();
-      this.repackPrint();
+      if (this.tiles.length > 0 && !this.tilesModified) {
+        this.repackPrint();
+      }
       toast.message(`Canvas ${this.canvasW} × ${this.canvasH} px (${cmLabel(this.canvasW, this.canvasH)})`);
     }
     if (this.drag.kind === "tile-move" || this.drag.kind === "tile-resize") {
