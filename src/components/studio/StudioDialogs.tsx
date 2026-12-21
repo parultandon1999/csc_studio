@@ -53,10 +53,12 @@ export function StudioDialogs() {
   const pendingDeleteCount = useStudio((s) => s.pendingDeleteCount);
   const pendingDeleteIsAll = useStudio((s) => s.pendingDeleteIsAll);
   const printPreviewOpen = useStudio((s) => s.printPreviewOpen);
+  const layerCount = useStudio((s) => s.layers.length);
   const tileCount = useStudio((s) => s.tileCount);
   const bill = useStudio((s) => s.bill);
   const paperId = useStudio((s) => s.paperId);
   const qualityWarning = useStudio((s) => s.qualityWarning);
+  const canReset = layerCount > 0 || tileCount > 0;
 
   const closeReset = () => useStudio.getState().patch({ resetOpen: false });
   const closeKeys = () => useStudio.getState().patch({ shortcutsOpen: false });
@@ -120,7 +122,8 @@ export function StudioDialogs() {
         <div className="mt-4 space-y-2">
           <button
             type="button"
-            className="w-full rounded-xl border border-border bg-muted/50 p-3 text-left hover:border-primary"
+            disabled={layerCount === 0}
+            className="w-full rounded-xl border border-border bg-muted/50 p-3 text-left hover:border-primary disabled:pointer-events-none disabled:opacity-45"
             onClick={() => {
               studio.resetEdits();
               closeReset();
@@ -131,7 +134,8 @@ export function StudioDialogs() {
           </button>
           <button
             type="button"
-            className="w-full rounded-xl border border-destructive/30 bg-destructive/5 p-3 text-left hover:border-destructive"
+            disabled={!canReset}
+            className="w-full rounded-xl border border-destructive/30 bg-destructive/5 p-3 text-left hover:border-destructive disabled:pointer-events-none disabled:opacity-45"
             onClick={() => {
               studio.resetFresh();
               closeReset();

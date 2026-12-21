@@ -17,7 +17,6 @@ export function DisplaySettings() {
   const unitMode = useStudio((s) => s.unitMode);
   const showMeasurementRulers = useStudio((s) => s.showMeasurementRulers);
   const showPrintRulers = useStudio((s) => s.showPrintRulers);
-  const showRulers = showMeasurementRulers || showPrintRulers;
   const showGrid = useStudio((s) => s.showGrid);
   const showGuide = useStudio((s) => s.showGuide);
 
@@ -77,20 +76,33 @@ export function DisplaySettings() {
             <div className="flex items-center gap-3">
               <Eye className="size-4 text-muted-foreground" />
               <div>
-                <div className="font-medium text-sm">Show Rulers</div>
-                <div className="text-2xs text-muted-foreground">Display measurement rulers around canvas</div>
+                <div className="font-medium text-sm">Studio Rulers</div>
+                <div className="text-2xs text-muted-foreground">Display measurement rulers on the Studio editor</div>
               </div>
             </div>
             <input
               type="checkbox"
-              checked={showRulers}
+              checked={showMeasurementRulers}
               onChange={(e) => {
-                const checked = e.target.checked;
-                useStudio.getState().patch({
-                  showRulers: checked,
-                  showMeasurementRulers: checked,
-                  showPrintRulers: checked,
-                });
+                useStudio.getState().patch({ showMeasurementRulers: e.target.checked });
+              }}
+              className="size-4 cursor-pointer accent-primary"
+            />
+          </label>
+
+          <label className="flex cursor-pointer items-center justify-between rounded-lg border border-border bg-card p-3 transition-colors hover:bg-muted">
+            <div className="flex items-center gap-3">
+              <Ruler className="size-4 text-muted-foreground" />
+              <div>
+                <div className="font-medium text-sm">Print Sheet Rulers</div>
+                <div className="text-2xs text-muted-foreground">Display measurement rulers on the Print sheet</div>
+              </div>
+            </div>
+            <input
+              type="checkbox"
+              checked={showPrintRulers}
+              onChange={(e) => {
+                useStudio.getState().patch({ showPrintRulers: e.target.checked });
               }}
               className="size-4 cursor-pointer accent-primary"
             />

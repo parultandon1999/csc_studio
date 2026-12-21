@@ -3,6 +3,7 @@ import {
   FileDown,
   FileText,
   Frame,
+  History,
   Keyboard,
   Moon,
   PanelRight,
@@ -22,14 +23,17 @@ import {
   Copy,
   Trash2,
   Grid2x2,
+  Sparkles,
+  X,
 } from "lucide-react";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import * as Popover from "@radix-ui/react-popover";
 import { Button } from "@/components/ui/button";
 import { studio } from "@/lib/studio/engine";
 import { useStudio } from "@/lib/studio/store";
 import type { FrameId } from "@/lib/studio/types";
 import { cn } from "@/lib/utils";
+import { BrandMark } from "./BrandMark";
 import { SettingsPopover } from "./SettingsPopover";
 import { ICAOComplianceCheck } from "./ICAOComplianceCheck";
 import { PresetSelector } from "./PresetSelector";
@@ -60,12 +64,19 @@ export function TopBar() {
   const [bannerOpen, setBannerOpen] = useState(false);
   const [watermarkOpen, setWatermarkOpen] = useState(false);
   const [dpiOpen, setDpiOpen] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [uploadHintDismissed, setUploadHintDismissed] = useState(false);
   const page = useStudio((s) => s.page);
   const theme = useStudio((s) => s.theme);
   const canUndo = useStudio((s) => s.canUndo);
   const canRedo = useStudio((s) => s.canRedo);
+  const undoLabel = useStudio((s) => s.undoLabel);
+  const redoLabel = useStudio((s) => s.redoLabel);
+  const undoHistory = useStudio((s) => s.undoHistory);
+  const layerCount = useStudio((s) => s.layers.length);
   const tileCount = useStudio((s) => s.tileCount);
   const utilization = useStudio((s) => s.utilization);
+  const mobilePanel = useStudio((s) => s.mobilePanel);
   const exportDpi = useStudio((s) => s.exportDpi);
   const showMeasurementRulers = useStudio((s) => s.showMeasurementRulers);
   const showPrintRulers = useStudio((s) => s.showPrintRulers);
@@ -75,29 +86,47 @@ export function TopBar() {
   const caption = useStudio((s) => s.caption);
   const watermark = useStudio((s) => s.watermark);
   
-  const rulersActive = showMeasurementRulers || showPrintRulers;
+  const canReset = layerCount > 0 || tileCount > 0;
+  const rulersActive = page === "print" ? showPrintRulers : showMeasurementRulers;
+
+  const dismissUploadHint = () => {
+    setUploadHintDismissed(true);
+    try {
+      localStorage.setItem("csc-studio-upload-hint-seen", "1");
+    } catch {
+      /* ignore */
+    }
+  };
+
+  useEffect(() => {
+    try {
+      if (localStorage.getItem("csc-studio-upload-hint-seen") === "1") {
+        setUploadHintDismissed(true);
+      }
+    } catch {
+      /* ignore */
+    }
+  }, []);
+
+  useEffect(() => {
+    if (layerCount > 0 && !uploadHintDismissed) {
+      dismissUploadHint();
+    }
+  }, [layerCount, uploadHintDismissed]);
 
   const toggleRulers = () => {
-    const next = !rulersActive;
-    useStudio.getState().patch({
-      showRulers: next,
-      showMeasurementRulers: next,
-      showPrintRulers: next,
-    });
+    if (page === "print") {
+      useStudio.getState().patch({ showPrintRulers: !showPrintRulers });
+    } else {
+      useStudio.getState().patch({ showMeasurementRulers: !showMeasurementRulers });
+    }
   };
 
   return (
     <header className="pt-safe shrink-0 border-b border-border bg-card">
-      <div className="flex h-12 items-center justify-between gap-2 px-2.5 md:h-13 md:gap-3 md:px-3.5">
+      <div className="flex h-11 items-center justify-between gap-2 px-2.5 md:h-11.5 md:gap-2.5 md:px-3">
         <div className="thin-scroll flex min-w-0 flex-1 items-center gap-2 overflow-x-auto md:gap-2.5">
-          <img
-            src="/__pwa/icon-180.png"
-            alt="CSC Studio Pro"
-            className={cn(
-              "size-7 shrink-0 rounded-lg object-cover transition-all md:size-8",
-              theme === "dark" ? "brightness-90" : "brightness-100"
-            )}
-          />
+          <BrandMark className="size-6 shrink-0 md:size-7" />
           <div className="flex shrink-0 rounded-lg border border-border/70 bg-muted/70 p-0.5">
             <button
               type="button"
@@ -172,6 +201,22 @@ export function TopBar() {
               <PresetSelector />
               <div className="mx-1 h-5 w-px bg-border" />
               <ICAOComplianceCheck />
+              <div className="mx-1 h-5 w-px bg-border" />
+              <Button
+                size="sm"
+                variant="default"
+                disabled={layerCount === 0}
+                onClick={() => void studio.magicAutoProcess()}
+                title={
+                  layerCount === 0
+                    ? "Import a photo or document first"
+                    : "Magic: auto-detects portraits vs documents and optimizes framing, tilt & color"
+                }
+                className="h-7 gap-1 px-2 text-[11px]"
+              >
+                <Sparkles className="size-3" />
+                Magic
+              </Button>
             </div>
           )}
         </div>
@@ -190,28 +235,116 @@ export function TopBar() {
                   e.target.value = "";
                 }}
               />
-              <Button size="sm" variant="ghost" className="hidden md:inline-flex" onClick={() => inputRef.current?.click()} title="Upload photos">
-                <Upload className="size-3.5" />
-              </Button>
+              <div className="relative hidden md:inline-flex">
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  className="inline-flex"
+                  onClick={() => {
+                    dismissUploadHint();
+                    inputRef.current?.click();
+                  }}
+                  title="Upload photo or press Ctrl+V"
+                >
+                  <Upload className="size-3.5" />
+                </Button>
+                {layerCount === 0 && !uploadHintDismissed && (
+                  <div
+                    role="status"
+                    className="absolute top-full left-1/2 z-40 mt-2 flex -translate-x-1/2 items-center gap-1.5 whitespace-nowrap rounded-full border border-border bg-card px-2.5 py-1 text-[11px] font-medium text-foreground shadow-[var(--shadow-floating)]"
+                  >
+                    <span className="absolute -top-1 left-1/2 size-2 -translate-x-1/2 rotate-45 border-t border-l border-border bg-card" />
+                    <span>Upload or</span>
+                    <kbd className="rounded border border-border bg-muted px-1 py-px font-mono text-[9.5px] font-semibold">
+                      Ctrl+V
+                    </kbd>
+                    <button
+                      type="button"
+                      onClick={dismissUploadHint}
+                      aria-label="Dismiss upload hint"
+                      className="ml-0.5 rounded-full p-0.5 text-muted-foreground hover:bg-muted hover:text-foreground"
+                    >
+                      <X className="size-2.5" />
+                    </button>
+                  </div>
+                )}
+              </div>
               <div className="mx-0.5 hidden h-5 w-px bg-border md:block" />
             </>
           )}
-          <Button size="icon-sm" variant="ghost" disabled={!canUndo} title="Undo (Ctrl+Z)" onClick={() => void studio.undoAction()}>
-            <Undo2 className="size-4" />
-          </Button>
-          <Button size="icon-sm" variant="ghost" disabled={!canRedo} title="Redo (Ctrl+Y)" onClick={() => void studio.redoAction()}>
-            <Redo2 className="size-4" />
-          </Button>
+          <div className="flex shrink-0 items-center rounded-md bg-muted/60 p-0.5">
+            <Button
+              size="icon-xs"
+              variant="ghost"
+              disabled={!canUndo}
+              title={undoLabel ? `Undo: ${undoLabel} (Ctrl+Z)` : "Undo (Ctrl+Z)"}
+              onClick={() => void studio.undoAction()}
+            >
+              <Undo2 className="size-3.5" />
+            </Button>
+            <Button
+              size="icon-xs"
+              variant="ghost"
+              disabled={!canRedo}
+              title={redoLabel ? `Redo: ${redoLabel} (Ctrl+Y)` : "Redo (Ctrl+Y)"}
+              onClick={() => void studio.redoAction()}
+            >
+              <Redo2 className="size-3.5" />
+            </Button>
+            {undoHistory.length > 0 && (
+              <Popover.Root open={historyOpen} onOpenChange={setHistoryOpen}>
+                <Popover.Trigger asChild>
+                  <Button
+                    size="icon-xs"
+                    variant="ghost"
+                    title="History timeline"
+                    className="hidden sm:inline-flex"
+                  >
+                    <History className="size-3" />
+                  </Button>
+                </Popover.Trigger>
+                <Popover.Portal>
+                  <Popover.Content
+                    side="bottom"
+                    align="end"
+                    sideOffset={6}
+                    className="z-50 w-52 rounded-xl border border-border bg-card p-1.5 shadow-[var(--shadow-floating)]"
+                  >
+                    <div className="px-2 pt-1 pb-1.5 text-[10px] font-medium uppercase tracking-wider text-muted-foreground">
+                      Recent History
+                    </div>
+                    <div className="thin-scroll max-h-56 space-y-0.5 overflow-y-auto">
+                      {undoHistory.map((item) => (
+                        <button
+                          key={item.index}
+                          type="button"
+                          onClick={() => {
+                            void studio.jumpToUndo(item.index);
+                            setHistoryOpen(false);
+                          }}
+                          className="flex w-full items-center justify-between rounded-md px-2 py-1.5 text-left text-[11px] text-foreground transition-colors hover:bg-muted"
+                        >
+                          <span className="truncate">{item.label}</span>
+                          <span className="ml-2 font-mono text-[9px] text-muted-foreground">Undo</span>
+                        </button>
+                      ))}
+                    </div>
+                  </Popover.Content>
+                </Popover.Portal>
+              </Popover.Root>
+            )}
+          </div>
 
           {/* Desktop/Tablet secondary actions */}
           <div className="hidden items-center gap-1 lg:flex">
             <Button
               size="icon-sm"
               variant="ghost"
-              title="Reset workspace"
+              disabled={!canReset}
+              title={canReset ? "Reset workspace" : "No image imported to reset"}
               onClick={() => useStudio.getState().patch({ resetOpen: true })}
             >
-              <RotateCcw className="size-4 text-destructive" />
+              <RotateCcw className={cn("size-4", canReset ? "text-destructive" : "text-muted-foreground")} />
             </Button>
             <Button
               size="icon-sm"
@@ -554,7 +687,7 @@ export function TopBar() {
           <Button
             size="icon-sm"
             variant="ghost"
-            title="Toggle Rulers"
+            title={page === "print" ? "Toggle Print sheet rulers" : "Toggle Studio rulers"}
             onClick={toggleRulers}
             className={cn(rulersActive && "bg-accent text-accent-foreground")}
           >
@@ -686,7 +819,10 @@ export function TopBar() {
         <Button
           size="icon-sm"
           variant="ghost"
-          className="hidden md:inline-flex lg:hidden"
+          className={cn(
+            "hidden md:inline-flex lg:hidden",
+            mobilePanel === "side" && "bg-accent text-accent-foreground",
+          )}
           title="Panels"
           onClick={() =>
             useStudio.getState().patch({

@@ -4,7 +4,7 @@ import * as React from "react";
 import { cn } from "@/lib/utils";
 
 const buttonVariants = cva(
-  "inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-lg font-medium tracking-[-0.005em] transition-[background-color,color,border-color,box-shadow,opacity,transform] duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] disabled:pointer-events-none disabled:opacity-40 [&_svg]:pointer-events-none [&_svg]:shrink-0 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
+  "inline-flex items-center justify-center gap-1 whitespace-nowrap rounded-md font-medium tracking-[-0.005em] transition-[background-color,color,border-color,box-shadow,opacity,transform] duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] disabled:pointer-events-none disabled:opacity-40 [&_svg]:pointer-events-none [&_svg]:shrink-0 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
   {
     variants: {
       variant: {
@@ -22,12 +22,12 @@ const buttonVariants = cva(
           "bg-success text-white hover:opacity-92 shadow-xs",
       },
       size: {
-        default: "h-9 px-3.5 text-sm",
-        sm: "h-8 px-2.5 text-xs",
-        lg: "h-10.5 px-4 text-sm",
-        icon: "size-9",
-        "icon-sm": "size-8",
-        "icon-xs": "size-7",
+        default: "h-8 px-3 text-xs",
+        sm: "h-6.5 px-2 text-[11px]",
+        lg: "h-9 px-3.5 text-xs",
+        icon: "size-8",
+        "icon-sm": "size-7",
+        "icon-xs": "size-6",
       },
     },
     defaultVariants: { variant: "default", size: "default" },

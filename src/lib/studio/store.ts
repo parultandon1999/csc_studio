@@ -70,6 +70,7 @@ export interface StudioUI {
   cutGuides: boolean;
   cornerMarks: boolean;
   trimmerLines: boolean;
+  autoReflowPrint: boolean;
   tiles: PrintTile[];
   selectedTileId: string | null;
   selectedTileIds: string[]; // Multi-selection
@@ -78,6 +79,9 @@ export interface StudioUI {
   bill: number;
   canUndo: boolean;
   canRedo: boolean;
+  undoLabel: string | null;
+  redoLabel: string | null;
+  undoHistory: Array<{ index: number; label: string }>;
   resetOpen: boolean;
   shortcutsOpen: boolean;
   settingsOpen: boolean;
@@ -157,12 +161,21 @@ function loadUnitMode(): UnitMode {
 const PREFS_STORAGE_KEY = "csc-studio-prefs";
 
 const PERSISTED_PREF_KEYS = [
+  "page",
+  "tool",
+  "sidebar",
+  "presetId",
+  "customPresetW",
+  "customPresetH",
+  "canvasW",
+  "canvasH",
   "watermark",
   "exportDpi",
   "maxImportSize",
   "cutGuides",
   "cornerMarks",
   "trimmerLines",
+  "autoReflowPrint",
   "brushSize",
   "brushFlow",
   "brushOpacity",
@@ -179,6 +192,7 @@ const PERSISTED_PREF_KEYS = [
   "guideOpacity",
   "guidePreset",
   "snapToGuide",
+  "faceDetectionEnabled",
   "showGrid",
   "gridOpacity",
   "gridType",
@@ -285,6 +299,7 @@ export const useStudio = create<StudioUI & StudioActions>((set) => ({
   cutGuides: INITIAL_PREFS.cutGuides ?? true,
   cornerMarks: INITIAL_PREFS.cornerMarks ?? true,
   trimmerLines: INITIAL_PREFS.trimmerLines ?? true,
+  autoReflowPrint: INITIAL_PREFS.autoReflowPrint ?? true,
   tiles: [],
   selectedTileId: null,
   selectedTileIds: [],
@@ -293,6 +308,9 @@ export const useStudio = create<StudioUI & StudioActions>((set) => ({
   bill: 0,
   canUndo: false,
   canRedo: false,
+  undoLabel: null,
+  redoLabel: null,
+  undoHistory: [],
   resetOpen: false,
   shortcutsOpen: false,
   settingsOpen: false,
@@ -373,6 +391,7 @@ export function persistTheme(theme: "light" | "dark") {
 }
 
 export function persistUnitMode(mode: UnitMode) {
+  useStudio.getState().patch({ unitMode: mode });
   try {
     localStorage.setItem("csc-studio-unit", mode);
   } catch {

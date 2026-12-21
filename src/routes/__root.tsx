@@ -11,7 +11,8 @@ export const Route = createRootRoute({
       { charSet: "utf-8" },
       { name: "viewport", content: "width=device-width, initial-scale=1, viewport-fit=cover" },
       { title: APP_NAME },
-      { name: "theme-color", content: "#fafafa" },
+      { name: "theme-color", media: "(prefers-color-scheme: light)", content: "#fafafa" },
+      { name: "theme-color", media: "(prefers-color-scheme: dark)", content: "#0b0b0d" },
       {
         name: "description",
         content: "Passport, visa, PAN, PVC and multi-copy print studio for CSC shops.",

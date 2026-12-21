@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Lock, Unlock, Settings, Paintbrush, SlidersHorizontal } from "lucide-react";
+import { Lock, Unlock, Settings, Paintbrush, SlidersHorizontal, Sparkles } from "lucide-react";
 import { studio } from "@/lib/studio/engine";
 import { BACKDROPS, CROP_ASPECTS, formatSize, fromPx, toPx, type InputUnit } from "@/lib/studio/presets";
 import { GUIDE_PRESET_LIST } from "@/lib/studio/guide-presets";
@@ -32,108 +32,160 @@ export function ContextBar() {
   const [marqueeFillColor, setMarqueeFillColor] = useState("#ffffff");
 
   return (
-    <div className="flex min-h-10 shrink-0 items-center justify-between gap-2 overflow-hidden border-b border-border bg-card/95 px-2.5 py-1 text-xs md:px-3.5">
-      <div className="thin-scroll flex min-w-0 flex-1 flex-nowrap items-center gap-2 overflow-x-auto overflow-y-hidden pb-0.5">
-        <span className="hidden shrink-0 whitespace-nowrap font-semibold text-foreground sm:inline">{titleFor(tool)}</span>
+    <div className="flex h-9 shrink-0 items-center justify-between gap-2 overflow-hidden border-b border-border bg-card/95 px-2 text-[11px] backdrop-blur-sm md:px-3">
+      <div className="no-scrollbar flex min-w-0 flex-1 flex-nowrap items-center gap-1.5 overflow-x-auto overflow-y-hidden">
+        <span className="hidden shrink-0 whitespace-nowrap rounded bg-muted/70 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground sm:inline">
+          {titleFor(tool)}
+        </span>
         {tool === "select" && (
           <div className="flex shrink-0 flex-nowrap items-center gap-1.5">
-            <Button size="sm" variant="secondary" onClick={() => studio.centerActive()}>
-              Center
-            </Button>
-            <Button size="sm" variant="secondary" onClick={() => studio.fitActive("contain")}>
-              Fit
-            </Button>
-            <Button size="sm" variant="secondary" onClick={() => studio.fitActive("cover")}>
-              Fill
-            </Button>
+            {layers.length > 0 && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => void studio.magicAutoProcess()}
+                  title="Magic: auto-detects portraits & documents and optimizes everything"
+                  className="inline-flex h-6 shrink-0 items-center gap-1 whitespace-nowrap rounded-md bg-primary px-2 text-[11px] font-medium text-primary-foreground shadow-xs transition-opacity hover:opacity-90 active:scale-[0.98]"
+                >
+                  <Sparkles className="size-3" /> Magic
+                </button>
+                <div className="h-4 w-px shrink-0 bg-border" />
+              </>
+            )}
+            <div className="flex shrink-0 items-center rounded-md bg-muted/60 p-0.5">
+              <button
+                type="button"
+                onClick={() => studio.centerActive()}
+                className="h-5 rounded px-1.5 text-[11px] font-medium text-foreground/85 transition-colors hover:bg-card hover:text-foreground hover:shadow-xs"
+              >
+                Center
+              </button>
+              <button
+                type="button"
+                onClick={() => studio.fitActive("contain")}
+                className="h-5 rounded px-1.5 text-[11px] font-medium text-foreground/85 transition-colors hover:bg-card hover:text-foreground hover:shadow-xs"
+              >
+                Fit
+              </button>
+              <button
+                type="button"
+                onClick={() => studio.fitActive("cover")}
+                className="h-5 rounded px-1.5 text-[11px] font-medium text-foreground/85 transition-colors hover:bg-card hover:text-foreground hover:shadow-xs"
+              >
+                Fill
+              </button>
+            </div>
             {showGuide && selected && (
               <>
-                <Button size="sm" variant="default" onClick={() => studio.autoPositionInGuide()}>
-                  Auto-position
-                </Button>
-                <div className="flex shrink-0 items-center gap-1.5">
-                  <span className="shrink-0 whitespace-nowrap text-2xs text-muted-foreground">Preset</span>
-                  <select
-                    value={guidePreset}
-                    onChange={(e) => {
-                      studio.guidePreset = e.target.value as any;
-                      studio.drawOverlay();
-                      studio.sync();
-                    }}
-                    className="studio-select h-7 rounded border border-input bg-background px-2 text-xs font-medium"
-                  >
-                    {GUIDE_PRESET_LIST.map((preset) => (
-                      <option key={preset.id} value={preset.id}>
-                        {preset.name}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div className="flex shrink-0 items-center gap-1.5">
-                  <span className="shrink-0 whitespace-nowrap text-2xs text-muted-foreground">Opacity</span>
+                <div className="h-4 w-px shrink-0 bg-border" />
+                <button
+                  type="button"
+                  onClick={() => studio.autoPositionInGuide()}
+                  className="inline-flex h-6 shrink-0 items-center whitespace-nowrap rounded-md border border-border bg-card px-2 text-[11px] font-medium text-foreground transition-colors hover:bg-muted"
+                >
+                  Align
+                </button>
+                <select
+                  value={guidePreset}
+                  onChange={(e) => {
+                    studio.guidePreset = e.target.value as any;
+                    studio.drawOverlay();
+                    studio.sync();
+                  }}
+                  title="Guide standard"
+                  className="studio-select h-6 shrink-0 rounded-md border border-input bg-background px-1.5 text-[11px] font-medium"
+                >
+                  {GUIDE_PRESET_LIST.map((preset) => (
+                    <option key={preset.id} value={preset.id}>
+                      {preset.name}
+                    </option>
+                  ))}
+                </select>
+                <div className="flex shrink-0 items-center gap-1 rounded-md bg-muted/50 px-1.5 py-0.5">
                   <input
                     type="range"
                     min={20}
                     max={100}
                     value={guideOpacity}
-                    className="studio-range w-20"
+                    title={`Guide opacity: ${guideOpacity}%`}
+                    className="studio-range w-14"
                     onChange={(e) => {
                       studio.guideOpacity = Number(e.target.value);
                       studio.drawOverlay();
                       studio.sync();
                     }}
                   />
-                  <span className="w-8 shrink-0 whitespace-nowrap font-mono text-2xs text-primary">{guideOpacity}%</span>
+                  <span className="w-7 shrink-0 whitespace-nowrap text-right font-mono text-[10px] text-muted-foreground">{guideOpacity}%</span>
                 </div>
-                <Button 
-                  size="sm" 
-                  variant={snapToGuide ? "default" : "outline"}
+                <button
+                  type="button"
                   onClick={() => {
                     const newValue = !snapToGuide;
                     studio.snapToGuide = newValue;
                     useStudio.getState().patch({ snapToGuide: newValue });
                   }}
                   title="Snap to guide when dragging layers"
-                  className={cn(snapToGuide && "bg-primary text-primary-foreground")}
+                  className={cn(
+                    "h-6 shrink-0 whitespace-nowrap rounded-md border px-2 text-[11px] font-medium transition-colors",
+                    snapToGuide
+                      ? "border-primary bg-primary text-primary-foreground"
+                      : "border-border bg-card text-muted-foreground hover:text-foreground",
+                  )}
                 >
-                  {snapToGuide ? "Snap: ON" : "Snap: OFF"}
-                </Button>
-                <Button 
-                  size="sm" 
-                  variant={faceDetectionEnabled ? "default" : "outline"}
+                  Snap
+                </button>
+                <button
+                  type="button"
                   onClick={() => {
                     const newValue = !faceDetectionEnabled;
                     studio.faceDetectionEnabled = newValue;
                     useStudio.getState().patch({ faceDetectionEnabled: newValue });
                   }}
-                  title="Enable AI face detection for validation"
-                  className={cn(faceDetectionEnabled && "bg-success text-success-foreground")}
+                  title="Toggle AI face detection"
+                  className={cn(
+                    "h-6 shrink-0 whitespace-nowrap rounded-md border px-2 text-[11px] font-medium transition-colors",
+                    faceDetectionEnabled
+                      ? "border-success/50 bg-success/15 text-success"
+                      : "border-border bg-card text-muted-foreground hover:text-foreground",
+                  )}
                 >
-                  {faceDetectionEnabled ? "AI: ON" : "AI: OFF"}
-                </Button>
+                  AI
+                </button>
                 {faceDetectionEnabled && layers.length > 0 && (
-                  <Button 
-                    size="sm" 
-                    variant="secondary"
+                  <button
+                    type="button"
                     onClick={async () => await studio.detectFaceInAllLayers()}
                     title="Run face detection on all visible layers"
+                    className="h-6 shrink-0 whitespace-nowrap rounded-md border border-border bg-card px-2 text-[11px] font-medium text-foreground transition-colors hover:bg-muted"
                   >
-                    Detect All Faces
-                  </Button>
+                    Scan all
+                  </button>
                 )}
               </>
             )}
-            <div className="h-5 w-px shrink-0 bg-border" />
-            <Button size="sm" variant="secondary" onClick={() => void studio.flipActive("h")}>
-              Flip H
-            </Button>
-            <Button size="sm" variant="secondary" onClick={() => void studio.rotateActive90()}>
-              Rotate 90
-            </Button>
+            <div className="h-4 w-px shrink-0 bg-border" />
+            <div className="flex shrink-0 items-center rounded-md bg-muted/60 p-0.5">
+              <button
+                type="button"
+                onClick={() => void studio.flipActive("h")}
+                className="h-5 rounded px-1.5 text-[11px] font-medium text-foreground/85 transition-colors hover:bg-card hover:text-foreground hover:shadow-xs"
+              >
+                Flip
+              </button>
+              <button
+                type="button"
+                onClick={() => void studio.rotateActive90()}
+                className="h-5 rounded px-1.5 text-[11px] font-medium text-foreground/85 transition-colors hover:bg-card hover:text-foreground hover:shadow-xs"
+              >
+                90°
+              </button>
+            </div>
             {selected && (
               <>
-                <div className="h-5 w-px shrink-0 bg-border" />
-                <span className="shrink-0 whitespace-nowrap font-mono text-2xs text-muted-foreground">{formatSize(selected.w, selected.h, unitMode)}</span>
+                <div className="h-4 w-px shrink-0 bg-border" />
+                <span className="hidden shrink-0 whitespace-nowrap font-mono text-[10px] text-muted-foreground xl:inline">
+                  {formatSize(selected.w, selected.h, unitMode)}
+                </span>
                 <SizeInputs
                   w={selected.w}
                   h={selected.h}
@@ -142,14 +194,19 @@ export function ContextBar() {
                 />
               </>
             )}
-            <Button 
-              size="sm" 
-              variant="secondary"
-              onClick={() => studio.setLockAspect(!lockAspect)} 
-              title={lockAspect ? "Aspect ratio locked - Click to unlock" : "Free aspect - Click to lock"}
+            <button
+              type="button"
+              onClick={() => studio.setLockAspect(!lockAspect)}
+              title={lockAspect ? "Aspect ratio locked" : "Free aspect"}
+              className={cn(
+                "flex size-6 shrink-0 items-center justify-center rounded-md border transition-colors",
+                lockAspect
+                  ? "border-primary/40 bg-accent text-foreground"
+                  : "border-border bg-card text-muted-foreground hover:text-foreground",
+              )}
             >
               {lockAspect ? <Lock className="size-3" /> : <Unlock className="size-3" />}
-            </Button>
+            </button>
           </div>
         )}
         {tool === "crop" && (
@@ -520,6 +577,12 @@ const UNIT_OPTIONS: Array<{ id: InputUnit; label: string }> = [
   { id: "in", label: "in" },
 ];
 
+function resolveInputUnit(unitMode: string): InputUnit {
+  const part = unitMode.includes("_") ? unitMode.split("_")[1] : unitMode;
+  if (part === "mm" || part === "cm" || part === "in" || part === "px") return part;
+  return "px";
+}
+
 function SizeInputs({
   w,
   h,
@@ -535,10 +598,16 @@ function SizeInputs({
 }) {
   const canvasW = useStudio((s) => s.canvasW);
   const canvasH = useStudio((s) => s.canvasH);
-  const [unit, setUnit] = useState<InputUnit>("px");
+  const unitMode = useStudio((s) => s.unitMode);
+  const globalUnit = resolveInputUnit(unitMode);
+  const [unit, setUnit] = useState<InputUnit>(globalUnit);
   const [editing, setEditing] = useState<"w" | "h" | null>(null);
-  const [wVal, setWVal] = useState(formatInput(fromPx(w, "px")));
-  const [hVal, setHVal] = useState(formatInput(fromPx(h, "px")));
+  const [wVal, setWVal] = useState(formatInput(fromPx(w, globalUnit)));
+  const [hVal, setHVal] = useState(formatInput(fromPx(h, globalUnit)));
+
+  useEffect(() => {
+    setUnit(globalUnit);
+  }, [globalUnit]);
 
   useEffect(() => {
     if (editing !== "w") setWVal(formatInput(fromPx(w, unit)));
@@ -613,7 +682,7 @@ function SizeInputs({
         step={unit === "px" ? 1 : 0.1}
         min={minW}
         max={maxW}
-        className="h-7 w-18 rounded-md border border-input bg-background px-1.5 py-0.5 font-mono text-xs"
+        className="h-6 w-14 rounded-md border border-input bg-background px-1.5 py-0 font-mono text-[11px]"
         value={wVal}
         onFocus={() => setEditing("w")}
         onBlur={(e) => {
@@ -638,7 +707,7 @@ function SizeInputs({
         step={unit === "px" ? 1 : 0.1}
         min={minH}
         max={maxH}
-        className="h-7 w-18 rounded-md border border-input bg-background px-1.5 py-0.5 font-mono text-xs"
+        className="h-6 w-14 rounded-md border border-input bg-background px-1.5 py-0 font-mono text-[11px]"
         value={hVal}
         onFocus={() => setEditing("h")}
         onBlur={(e) => {
@@ -659,7 +728,7 @@ function SizeInputs({
       <select
         value={unit}
         onChange={(e) => setUnit(e.target.value as InputUnit)}
-        className="studio-select h-7 rounded-md border border-input bg-background px-1 text-2xs font-medium"
+        className="studio-select h-6 rounded-md border border-input bg-background px-1 text-[10px] font-medium"
         aria-label="Unit"
       >
         {UNIT_OPTIONS.map((u) => (
@@ -677,12 +746,18 @@ function CropSizeInputs({ lockAspect }: { lockAspect: boolean }) {
   const canvasH = useStudio((s) => s.canvasH);
   const cropW = useStudio((s) => s.cropW);
   const cropH = useStudio((s) => s.cropH);
-  const [unit, setUnit] = useState<InputUnit>("px");
+  const unitMode = useStudio((s) => s.unitMode);
+  const globalUnit = resolveInputUnit(unitMode);
+  const [unit, setUnit] = useState<InputUnit>(globalUnit);
   const [editing, setEditing] = useState<"w" | "h" | null>(null);
   const effectiveW = cropW > 0 ? cropW : canvasW;
   const effectiveH = cropH > 0 ? cropH : canvasH;
-  const [wVal, setWVal] = useState(formatInput(fromPx(effectiveW, "px")));
-  const [hVal, setHVal] = useState(formatInput(fromPx(effectiveH, "px")));
+  const [wVal, setWVal] = useState(formatInput(fromPx(effectiveW, globalUnit)));
+  const [hVal, setHVal] = useState(formatInput(fromPx(effectiveH, globalUnit)));
+
+  useEffect(() => {
+    setUnit(globalUnit);
+  }, [globalUnit]);
 
   useEffect(() => {
     if (editing !== "w") setWVal(formatInput(fromPx(effectiveW, unit)));
@@ -750,7 +825,7 @@ function CropSizeInputs({ lockAspect }: { lockAspect: boolean }) {
         step={unit === "px" ? 1 : 0.1}
         min={minW}
         max={maxW}
-        className="h-7 w-18 rounded-md border border-input bg-background px-1.5 py-0.5 font-mono text-xs"
+        className="h-6 w-14 rounded-md border border-input bg-background px-1.5 py-0 font-mono text-[11px]"
         value={wVal}
         onFocus={() => setEditing("w")}
         onBlur={(e) => {
@@ -775,7 +850,7 @@ function CropSizeInputs({ lockAspect }: { lockAspect: boolean }) {
         step={unit === "px" ? 1 : 0.1}
         min={minH}
         max={maxH}
-        className="h-7 w-18 rounded-md border border-input bg-background px-1.5 py-0.5 font-mono text-xs"
+        className="h-6 w-14 rounded-md border border-input bg-background px-1.5 py-0 font-mono text-[11px]"
         value={hVal}
         onFocus={() => setEditing("h")}
         onBlur={(e) => {
@@ -796,7 +871,7 @@ function CropSizeInputs({ lockAspect }: { lockAspect: boolean }) {
       <select
         value={unit}
         onChange={(e) => setUnit(e.target.value as InputUnit)}
-        className="studio-select h-7 rounded-md border border-input bg-background px-1 text-2xs font-medium"
+        className="studio-select h-6 rounded-md border border-input bg-background px-1 text-[10px] font-medium"
         aria-label="Crop unit"
       >
         {UNIT_OPTIONS.map((u) => (

@@ -32,7 +32,21 @@ export function StudioApp() {
   }, []);
 
   useEffect(() => {
-    document.documentElement.classList.toggle("dark", theme === "dark");
+    const isDark = theme === "dark";
+    document.documentElement.classList.toggle("dark", isDark);
+    const barColor = isDark ? "#0b0b0d" : "#fafafa";
+    let meta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"][data-studio-theme]');
+    if (!meta) {
+      meta = document.createElement("meta");
+      meta.name = "theme-color";
+      meta.dataset.studioTheme = "true";
+      document.head.appendChild(meta);
+    }
+    meta.content = barColor;
+    // Keep media-based theme-color tags aligned too so Chrome updates the title bar immediately
+    document.querySelectorAll<HTMLMetaElement>('meta[name="theme-color"]:not([data-studio-theme])').forEach((m) => {
+      m.content = barColor;
+    });
   }, [theme]);
 
   return (
@@ -55,7 +69,7 @@ export function StudioApp() {
               {mobilePanel === "side" && (
                 <div className="hidden md:block lg:hidden">
                   <div
-                    className="fixed inset-0 z-30 bg-foreground/30 backdrop-blur-[1px]"
+                    className="fixed inset-0 z-30 bg-foreground/15 transition-opacity"
                     onClick={() => useStudio.getState().patch({ mobilePanel: "none" })}
                   />
                   <div className="fixed inset-y-0 right-0 z-40 flex w-76 max-w-[85vw] flex-col border-l border-border bg-card shadow-2xl">

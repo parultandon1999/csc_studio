@@ -202,10 +202,37 @@ export interface Snapshot {
   canvasW: number;
   canvasH: number;
   presetId: PresetId;
+  customPresetW?: number;
+  customPresetH?: number;
   frame: FrameId;
   cuttingBorder: number;
   caption: CaptionState;
   selectedId: string | null;
+  selectedTileIds?: string[];
+  page?: PageId;
+  tool?: ToolId;
+  sidebar?: "adjust" | "layers";
+  zoom?: number;
+  panX?: number;
+  panY?: number;
+  printZoom?: number;
+  printPanX?: number;
+  printPanY?: number;
+  showGuide?: boolean;
+  showGrid?: boolean;
+  gridType?: "basic" | "thirds" | "crosshair";
+  gridSpacing?: "fine" | "medium" | "coarse";
+  gridOpacity?: number;
+  showMeasurementRulers?: boolean;
+  showPrintRulers?: boolean;
+  faceDetectionEnabled?: boolean;
+  paperId?: PaperId;
+  customPaperWMm?: number;
+  customPaperHMm?: number;
+  gapMm?: number;
+  marginMm?: number;
+  packMode?: PrintPackMode;
+  copies?: number;
   printTiles: PrintTile[];
   layers: Array<{
     id: string;
@@ -224,6 +251,11 @@ export interface Snapshot {
     strokes: Stroke[];
     currentSrc: string;
     originalSrc: string;
+    faceDetected?: boolean;
+    faceConfidence?: number;
+    faceLandmarks?: Layer["faceLandmarks"];
+    headTiltAngle?: number;
+    faceSize?: number;
   }>;
 }
 

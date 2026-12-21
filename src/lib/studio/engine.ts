@@ -4,6 +4,7 @@ import {
   resolvePaper,
   PRESETS,
   cmLabel,
+  formatSize,
   mmToPx,
   pxToMm,
   pxToCm,
@@ -35,7 +36,16 @@ import type {
 } from "./types";
 import { DEFAULT_ADJUSTMENTS } from "./types";
 
-const MAX_HISTORY = 28;
+const MAX_HISTORY = 50;
+const COALESCE_WINDOW_MS = 750;
+
+interface HistoryEntry {
+  label: string;
+  timestamp: number;
+  coalesceKey?: string;
+  snap: Snapshot;
+  images: Map<string, { current: HTMLImageElement; original: HTMLImageElement }>;
+}
 const MIN_SIZE = 24;
 const SNAP = 10;
 
@@ -498,8 +508,9 @@ export class StudioEngine {
   // Performance: Cache rendered print tiles to avoid re-filtering on every render
   private printTileCache = new Map<string, HTMLCanvasElement>();
 
-  private undo: Snapshot[] = [];
-  private redo: Snapshot[] = [];
+  private undo: HistoryEntry[] = [];
+  private redo: HistoryEntry[] = [];
+  private isRestoringHistory = false;
   private drag: DragKind = { kind: "none" };
   private crop: Rect | null = null;
   private marquee: Rect | null = null;
@@ -513,8 +524,10 @@ export class StudioEngine {
   private printSnapX: number | null = null;
   private printSnapY: number | null = null;
   private panOrigin = { x: 0, y: 0 };
+  private brushCursor: Point | null = null;
   private thumbCache = new Map<string, string>();
   private viewportListeners = new Set<() => void>();
+  private previewListeners = new Set<(kind: "editor" | "print") => void>();
 
   onViewportChange(cb: () => void): () => void {
     this.viewportListeners.add(cb);
@@ -525,6 +538,17 @@ export class StudioEngine {
 
   private emitViewportChange() {
     this.viewportListeners.forEach((cb) => cb());
+  }
+
+  onPreviewRender(cb: (kind: "editor" | "print") => void): () => void {
+    this.previewListeners.add(cb);
+    return () => {
+      this.previewListeners.delete(cb);
+    };
+  }
+
+  private emitPreviewRender(kind: "editor" | "print") {
+    this.previewListeners.forEach((cb) => cb(kind));
   }
 
   private activePointers = new Map<number, Point>();
@@ -573,6 +597,11 @@ export class StudioEngine {
 
   private hydrateFromPrefs() {
     const s = useStudio.getState();
+    this.page = s.page;
+    this.tool = s.tool;
+    this.presetId = s.presetId;
+    this.canvasW = s.canvasW || this.canvasW;
+    this.canvasH = s.canvasH || this.canvasH;
     this.brushSize = s.brushSize;
     this.brushOpacity = s.brushOpacity;
     this.brushHardness = s.brushHardness;
@@ -586,6 +615,7 @@ export class StudioEngine {
     this.guideOpacity = s.guideOpacity;
     this.guidePreset = s.guidePreset;
     this.snapToGuide = s.snapToGuide;
+    this.faceDetectionEnabled = s.faceDetectionEnabled;
     this.showGrid = s.showGrid;
     this.gridOpacity = s.gridOpacity;
     this.gridType = s.gridType;
@@ -600,17 +630,22 @@ export class StudioEngine {
     this.trimmerLines = s.trimmerLines;
   }
 
+  private flushPersistWorkspace() {
+    if (typeof window === "undefined") return;
+    if (this.saveTimer !== null) {
+      window.clearTimeout(this.saveTimer);
+      this.saveTimer = null;
+    }
+    void saveWorkspaceSnapshot(this.snapshot());
+  }
+
   private schedulePersistWorkspace() {
     if (typeof window === "undefined") return;
     if (this.saveTimer !== null) window.clearTimeout(this.saveTimer);
     this.saveTimer = window.setTimeout(() => {
       this.saveTimer = null;
-      if (this.layers.length === 0 && this.tiles.length === 0) {
-        void clearWorkspaceSnapshot();
-        return;
-      }
       void saveWorkspaceSnapshot(this.snapshot());
-    }, 800);
+    }, 350);
   }
 
   attach(els: {
@@ -654,10 +689,12 @@ export class StudioEngine {
     if (!this.hasAttemptedRestore && this.layers.length === 0) {
       this.hasAttemptedRestore = true;
       void loadWorkspaceSnapshot().then(async (snap) => {
-        if (!snap || this.layers.length > 0 || snap.layers.length === 0) return;
+        if (!snap || this.layers.length > 0) return;
         try {
-          await this.restore(snap);
-          toast.message("Restored previous session");
+          await this.restore(snap, undefined, true);
+          if (snap.layers.length > 0) {
+            toast.message("Session restored");
+          }
         } catch {
           void clearWorkspaceSnapshot();
         }
@@ -687,6 +724,10 @@ export class StudioEngine {
     const onPaste = (e: ClipboardEvent) => this.onPaste(e);
     const onMove = (e: PointerEvent) => this.onPointerMove(e);
     const onUp = (e: PointerEvent) => this.onPointerUp(e);
+    const onFlushSave = () => this.flushPersistWorkspace();
+    const onVisibility = () => {
+      if (document.visibilityState === "hidden") this.flushPersistWorkspace();
+    };
 
     overlay.addEventListener("pointerdown", onEditorDown);
     printOverlay.addEventListener("pointerdown", onPrintDown);
@@ -696,6 +737,9 @@ export class StudioEngine {
     window.addEventListener("keydown", onKeyDown);
     window.addEventListener("keyup", onKeyUp);
     window.addEventListener("paste", onPaste);
+    window.addEventListener("beforeunload", onFlushSave);
+    window.addEventListener("pagehide", onFlushSave);
+    document.addEventListener("visibilitychange", onVisibility);
 
     this.unbind.push(
       () => overlay.removeEventListener("pointerdown", onEditorDown),
@@ -706,6 +750,9 @@ export class StudioEngine {
       () => window.removeEventListener("keydown", onKeyDown),
       () => window.removeEventListener("keyup", onKeyUp),
       () => window.removeEventListener("paste", onPaste),
+      () => window.removeEventListener("beforeunload", onFlushSave),
+      () => window.removeEventListener("pagehide", onFlushSave),
+      () => document.removeEventListener("visibilitychange", onVisibility),
     );
   }
 
@@ -852,12 +899,23 @@ export class StudioEngine {
   }
 
   private onPaste(e: ClipboardEvent) {
+    const pasted: File[] = [];
     const items = e.clipboardData?.items;
-    if (!items) return;
-    for (const item of items) {
-      if (!item.type.startsWith("image/")) continue;
-      const file = item.getAsFile();
-      if (file) void this.importFiles([file]);
+    if (items) {
+      for (const item of items) {
+        if (!item.type.startsWith("image/")) continue;
+        const file = item.getAsFile();
+        if (file) pasted.push(file);
+      }
+    }
+    if (!pasted.length && e.clipboardData?.files?.length) {
+      for (const f of Array.from(e.clipboardData.files)) {
+        if (f.type.startsWith("image/")) pasted.push(f);
+      }
+    }
+    if (pasted.length) {
+      e.preventDefault();
+      void this.importFiles(pasted);
     }
   }
 
@@ -1966,6 +2024,9 @@ export class StudioEngine {
       const next = [hex, ...prev].slice(0, 8);
       persistRecentColors(next);
       useStudio.getState().patch({ recentColors: next });
+      if (!l.bgRawMask && !l.bgRemovedCache) {
+        toast.message("Tip: click Remove background first to reveal backdrop color");
+      }
     }
     
     this.renderAll();
@@ -2091,6 +2152,8 @@ export class StudioEngine {
     this.applyCanvasSize(this.canvasW, this.canvasH, false);
     this.crop = null;
     this.marquee = null;
+    this.compareOriginal = false;
+    useStudio.getState().patch({ compareOriginal: false });
     this.tool = "select";
     this.renderAll();
     this.sync();
@@ -2161,7 +2224,10 @@ export class StudioEngine {
 
   fillMarquee(color = "#ffffff") {
     const l = this.active();
-    if (!l || !this.marquee) return;
+    if (!l || !this.marquee || this.marquee.w < 4 || this.marquee.h < 4) {
+      toast.message("Draw a selection over the photo first.");
+      return;
+    }
     this.pushUndo();
     l.strokes.push({
       type: "fill-shape",
@@ -2292,18 +2358,353 @@ export class StudioEngine {
     this.sync();
   }
 
+  /**
+   * Computes optimal non-overlapping tile placements on a sheet using:
+   * 1) All upright grid
+   * 2) All 90°-rotated grid
+   * 3) Mixed horizontal strip (upright rows + rotated rows filling leftover bottom space)
+   * 4) Mixed vertical strip (upright cols + rotated cols filling leftover right space)
+   * Returns the candidate that fits the MOST tiles (tie-breaking on tighter/balanced aspect fit).
+   */
+  private computeOptimalPlacements(
+    tileW: number,
+    tileH: number,
+    sheetW: number,
+    sheetH: number,
+    margin: number,
+    gap: number,
+    footerReserve: number,
+  ): Array<{ x: number; y: number; w: number; h: number; rotation: number }> {
+    const usableW = Math.max(1, sheetW - margin * 2);
+    const usableH = Math.max(1, sheetH - margin * 2 - footerReserve);
+    const w0 = Math.max(1, Math.round(tileW));
+    const h0 = Math.max(1, Math.round(tileH));
+    const w1 = h0;
+    const h1 = w0;
+
+    type Slot = { x: number; y: number; w: number; h: number; rotation: number };
+    const candidates: Slot[][] = [];
+
+    const buildGrid = (tw: number, th: number, rot: number): Slot[] => {
+      const cols = Math.floor((usableW + gap) / (tw + gap));
+      const rows = Math.floor((usableH + gap) / (th + gap));
+      if (cols <= 0 || rows <= 0) return [];
+      const slots: Slot[] = [];
+      for (let r = 0; r < rows; r++) {
+        for (let c = 0; c < cols; c++) {
+          slots.push({
+            x: c * (tw + gap),
+            y: r * (th + gap),
+            w: tw,
+            h: th,
+            rotation: rot,
+          });
+        }
+      }
+      return slots;
+    };
+
+    // 1 & 2: Pure upright and pure rotated
+    candidates.push(buildGrid(w0, h0, 0));
+    candidates.push(buildGrid(w1, h1, 90));
+
+    // 3: Mixed horizontal strips (k rows of primary + fill bottom remainder with rotated)
+    const tryMixedRows = (pw: number, ph: number, pr: number, sw: number, sh: number, sr: number) => {
+      const pCols = Math.floor((usableW + gap) / (pw + gap));
+      const maxPRows = Math.floor((usableH + gap) / (ph + gap));
+      const sCols = Math.floor((usableW + gap) / (sw + gap));
+      if (pCols <= 0 || sCols <= 0) return;
+      for (let pRows = 1; pRows <= maxPRows; pRows++) {
+        const usedH = pRows * ph + (pRows - 1) * gap;
+        const remH = usableH - usedH - gap;
+        const sRows = remH >= sh ? Math.floor((remH + gap) / (sh + gap)) : 0;
+        if (sRows <= 0) continue;
+        const slots: Slot[] = [];
+        for (let r = 0; r < pRows; r++) {
+          for (let c = 0; c < pCols; c++) {
+            slots.push({ x: c * (pw + gap), y: r * (ph + gap), w: pw, h: ph, rotation: pr });
+          }
+        }
+        const yOff = usedH + gap;
+        for (let r = 0; r < sRows; r++) {
+          for (let c = 0; c < sCols; c++) {
+            slots.push({ x: c * (sw + gap), y: yOff + r * (sh + gap), w: sw, h: sh, rotation: sr });
+          }
+        }
+        candidates.push(slots);
+      }
+    };
+
+    // 4: Mixed vertical strips (k cols of primary + fill right remainder with rotated)
+    const tryMixedCols = (pw: number, ph: number, pr: number, sw: number, sh: number, sr: number) => {
+      const pRows = Math.floor((usableH + gap) / (ph + gap));
+      const maxPCols = Math.floor((usableW + gap) / (pw + gap));
+      const sRows = Math.floor((usableH + gap) / (sh + gap));
+      if (pRows <= 0 || sRows <= 0) return;
+      for (let pCols = 1; pCols <= maxPCols; pCols++) {
+        const usedW = pCols * pw + (pCols - 1) * gap;
+        const remW = usableW - usedW - gap;
+        const sCols = remW >= sw ? Math.floor((remW + gap) / (sw + gap)) : 0;
+        if (sCols <= 0) continue;
+        const slots: Slot[] = [];
+        for (let r = 0; r < pRows; r++) {
+          for (let c = 0; c < pCols; c++) {
+            slots.push({ x: c * (pw + gap), y: r * (ph + gap), w: pw, h: ph, rotation: pr });
+          }
+        }
+        const xOff = usedW + gap;
+        for (let r = 0; r < sRows; r++) {
+          for (let c = 0; c < sCols; c++) {
+            slots.push({ x: xOff + c * (sw + gap), y: r * (sh + gap), w: sw, h: sh, rotation: sr });
+          }
+        }
+        candidates.push(slots);
+      }
+    };
+
+    tryMixedRows(w0, h0, 0, w1, h1, 90);
+    tryMixedRows(w1, h1, 90, w0, h0, 0);
+    tryMixedCols(w0, h0, 0, w1, h1, 90);
+    tryMixedCols(w1, h1, 90, w0, h0, 0);
+
+    // Pick candidate with highest count; prefer pure upright on ties, then smaller bounding box
+    let best: Slot[] = candidates[0] ?? [];
+    for (const c of candidates) {
+      if (c.length > best.length) {
+        best = c;
+      } else if (c.length === best.length && c.length > 0) {
+        const cRot = c.filter((s) => s.rotation !== 0).length;
+        const bRot = best.filter((s) => s.rotation !== 0).length;
+        if (cRot < bRot) best = c;
+      }
+    }
+
+    if (!best.length) return [];
+
+    // Center the winning layout symmetrically inside the printable area
+    const maxX = Math.max(...best.map((s) => s.x + s.w));
+    const maxY = Math.max(...best.map((s) => s.y + s.h));
+    const offX = margin + (usableW - maxX) / 2;
+    const offY = margin + (usableH - maxY) / 2;
+    return best.map((s) => ({
+      ...s,
+      x: Math.round(s.x + offX),
+      y: Math.round(s.y + offY),
+    }));
+  }
+
+  private getFooterReservePx(): number {
+    const shop = useStudio.getState().shop;
+    return shop.footerOnSheet && shop.name ? 38 : 0;
+  }
+
+  private buildTileSources(count: number): TileSource[] {
+    const visibleLayers = this.layers.filter((l) => l.visible);
+    if (this.packMode === "each-layer") {
+      return visibleLayers.length ? visibleLayers.map((l) => l.id) : ["composite"];
+    }
+    if (this.packMode === "mixed" && visibleLayers.length > 0) {
+      return Array.from({ length: Math.max(1, count) }, (_, i) => visibleLayers[i % visibleLayers.length].id);
+    }
+    return Array.from({ length: Math.max(1, count) }, () => "composite");
+  }
+
   maxYield() {
     const paper = this.currentPaper();
-    const sheetW = mmToPx(paper.wMm);
-    const sheetH = mmToPx(paper.hMm);
+    const sheetW = Math.round(mmToPx(paper.wMm));
+    const sheetH = Math.round(mmToPx(paper.hMm));
     const margin = mmToPx(this.marginMm);
     const gap = mmToPx(this.gapMm);
-    const tileW = this.canvasW;
-    const tileH = this.canvasH;
-    const cols = Math.max(1, Math.floor((sheetW - margin * 2 + gap) / (tileW + gap)));
-    const rows = Math.max(1, Math.floor((sheetH - margin * 2 + gap) / (tileH + gap)));
-    this.setCopies(cols * rows);
-    toast.success(`Packed ${cols * rows} photos`);
+    const footer = this.getFooterReservePx();
+
+    const slots = this.computeOptimalPlacements(
+      this.canvasW,
+      this.canvasH,
+      sheetW,
+      sheetH,
+      margin,
+      gap,
+      footer,
+    );
+
+    if (!slots.length) {
+      toast.warning("Tile is larger than printable paper area");
+      return;
+    }
+
+    this.pushUndo();
+    const sources = this.buildTileSources(slots.length);
+    this.tiles = slots.map((s, i) => ({
+      id: uid("tile"),
+      x: s.x,
+      y: s.y,
+      w: s.w,
+      h: s.h,
+      rotation: s.rotation,
+      source: this.packMode === "each-layer" ? sources[i % sources.length] : sources[i] ?? "composite",
+      locked: false,
+    }));
+    this.selectedTileId = this.tiles[0]?.id ?? null;
+    this.selectedTileIds = this.selectedTileId ? [this.selectedTileId] : [];
+    this.copies = this.tiles.length;
+    this.tilesModified = false;
+    this.renderPrint();
+    this.drawPrintOverlay();
+    this.sync();
+
+    const rotatedCount = slots.filter((s) => s.rotation !== 0).length;
+    const hint = rotatedCount > 0 && rotatedCount < slots.length
+      ? " (mixed orientation)"
+      : rotatedCount === slots.length
+        ? " (auto-rotated 90°)"
+        : "";
+    toast.success(`Smart-packed ${slots.length} photos${hint}`);
+  }
+
+  smartLayout(mode: "smart" | "tight" | "spread" | "center") {
+    if (!this.tiles.length) {
+      this.maxYield();
+      return;
+    }
+    this.pushUndo();
+    const paper = this.currentPaper();
+    const sheetW = Math.round(mmToPx(paper.wMm));
+    const sheetH = Math.round(mmToPx(paper.hMm));
+    const margin = mmToPx(this.marginMm);
+    const gap = mode === "tight" ? 0 : mmToPx(this.gapMm);
+    const footer = this.getFooterReservePx();
+    const usableW = Math.max(1, sheetW - margin * 2);
+    const usableH = Math.max(1, sheetH - margin * 2 - footer);
+
+    if (mode === "smart") {
+      const slots = this.computeOptimalPlacements(
+        this.canvasW,
+        this.canvasH,
+        sheetW,
+        sheetH,
+        margin,
+        gap,
+        footer,
+      );
+      if (slots.length >= this.tiles.length) {
+        const subset = slots.slice(0, this.tiles.length);
+        // Re-center just the used subset cleanly
+        const minX = Math.min(...subset.map((s) => s.x));
+        const minY = Math.min(...subset.map((s) => s.y));
+        const maxX = Math.max(...subset.map((s) => s.x + s.w));
+        const maxY = Math.max(...subset.map((s) => s.y + s.h));
+        const ox = margin + (usableW - (maxX - minX)) / 2 - minX;
+        const oy = margin + (usableH - (maxY - minY)) / 2 - minY;
+        this.tiles.forEach((t, i) => {
+          const s = subset[i];
+          t.x = Math.round(s.x + ox);
+          t.y = Math.round(s.y + oy);
+          t.w = s.w;
+          t.h = s.h;
+          t.rotation = s.rotation;
+        });
+      } else {
+        // Fallback: balanced grid scaling tiles down slightly if needed to fit ALL cleanly on sheet
+        const count = this.tiles.length;
+        const aspect = this.canvasW / Math.max(1, this.canvasH);
+        let bestCols = 1;
+        let bestScale = 0;
+        for (let cols = 1; cols <= count; cols++) {
+          const rows = Math.ceil(count / cols);
+          const cellW = (usableW - (cols - 1) * gap) / cols;
+          const cellH = (usableH - (rows - 1) * gap) / rows;
+          if (cellW <= 10 || cellH <= 10) continue;
+          const s = Math.min(cellW / Math.max(1, this.canvasW), cellH / Math.max(1, this.canvasH));
+          if (s > bestScale) {
+            bestScale = s;
+            bestCols = cols;
+          }
+        }
+        const rows = Math.ceil(count / bestCols);
+        const tw = Math.max(24, Math.round(this.canvasW * bestScale));
+        const th = Math.max(24, Math.round(tw / Math.max(0.05, aspect)));
+        const gridW = bestCols * tw + (bestCols - 1) * gap;
+        const gridH = rows * th + (rows - 1) * gap;
+        const sx = margin + (usableW - gridW) / 2;
+        const sy = margin + (usableH - gridH) / 2;
+        this.tiles.forEach((t, i) => {
+          const r = Math.floor(i / bestCols);
+          const c = i % bestCols;
+          t.w = tw;
+          t.h = th;
+          t.rotation = 0;
+          t.x = Math.round(sx + c * (tw + gap));
+          t.y = Math.round(sy + r * (th + gap));
+        });
+        toast.message(`Auto-scaled ${count} tiles to fit full sheet`);
+      }
+    } else {
+      const tileW = this.tiles[0].w;
+      const tileH = this.tiles[0].h;
+      const cols = Math.max(1, Math.min(this.tiles.length, Math.floor((usableW + gap) / Math.max(1, tileW + gap))));
+      const rows = Math.ceil(this.tiles.length / cols);
+
+      if (mode === "tight") {
+        this.tiles.forEach((t, i) => {
+          const r = Math.floor(i / cols);
+          const c = i % cols;
+          t.x = Math.round(margin + c * tileW);
+          t.y = Math.round(margin + r * tileH);
+        });
+      } else if (mode === "spread") {
+        const effGapX = cols > 1 ? Math.max(0, (usableW - cols * tileW) / (cols - 1)) : 0;
+        const effGapY = rows > 1 ? Math.max(0, (usableH - rows * tileH) / (rows - 1)) : 0;
+        const startX = cols === 1 ? margin + (usableW - tileW) / 2 : margin;
+        const startY = rows === 1 ? margin + (usableH - tileH) / 2 : margin;
+        this.tiles.forEach((t, i) => {
+          const r = Math.floor(i / cols);
+          const c = i % cols;
+          t.x = Math.round(startX + c * (tileW + effGapX));
+          t.y = Math.round(startY + r * (tileH + effGapY));
+        });
+      } else {
+        // center
+        const gridW = cols * tileW + (cols - 1) * gap;
+        const gridH = rows * tileH + (rows - 1) * gap;
+        const sx = margin + (usableW - gridW) / 2;
+        const sy = margin + (usableH - gridH) / 2;
+        this.tiles.forEach((t, i) => {
+          const r = Math.floor(i / cols);
+          const c = i % cols;
+          t.x = Math.round(sx + c * (tileW + gap));
+          t.y = Math.round(sy + r * (tileH + gap));
+        });
+      }
+    }
+
+    this.tilesModified = false;
+    this.renderPrint();
+    this.drawPrintOverlay();
+    this.sync();
+  }
+
+  swapPaperOrientation() {
+    const paper = this.currentPaper();
+    if (this.paperId === "4x6") {
+      this.setPaper("6x4");
+      return;
+    }
+    if (this.paperId === "6x4") {
+      this.setPaper("4x6");
+      return;
+    }
+    this.setCustomPaper(paper.hMm, paper.wMm);
+  }
+
+  setSpacingPreset(marginMm: number, gapMm: number) {
+    this.marginMm = marginMm;
+    this.gapMm = gapMm;
+    this.repackPrint();
+    this.sync();
+  }
+
+  setAutoReflowPrint(enabled: boolean) {
+    useStudio.getState().patch({ autoReflowPrint: enabled });
   }
 
   repackPrint() {
@@ -2387,9 +2788,84 @@ export class StudioEngine {
     this.selectedTileId = tile.id;
     this.selectedTileIds = [tile.id];
     this.copies = this.tiles.length;
+    if (useStudio.getState().autoReflowPrint && this.tiles.length > 1) {
+      this.reflowExistingTilesSilent();
+    }
     this.renderPrint();
     this.drawPrintOverlay();
     this.sync();
+  }
+
+  /** Intelligently places existing tiles (keeping their sources) to utilize the full sheet cleanly. */
+  private reflowExistingTilesSilent() {
+    const paper = this.currentPaper();
+    const sheetW = Math.round(mmToPx(paper.wMm));
+    const sheetH = Math.round(mmToPx(paper.hMm));
+    const margin = mmToPx(this.marginMm);
+    const gap = mmToPx(this.gapMm);
+    const footer = this.getFooterReservePx();
+    const usableW = Math.max(1, sheetW - margin * 2);
+    const usableH = Math.max(1, sheetH - margin * 2 - footer);
+
+    const slots = this.computeOptimalPlacements(
+      this.canvasW,
+      this.canvasH,
+      sheetW,
+      sheetH,
+      margin,
+      gap,
+      footer,
+    );
+
+    if (slots.length >= this.tiles.length) {
+      const subset = slots.slice(0, this.tiles.length);
+      const minX = Math.min(...subset.map((s) => s.x));
+      const minY = Math.min(...subset.map((s) => s.y));
+      const maxX = Math.max(...subset.map((s) => s.x + s.w));
+      const maxY = Math.max(...subset.map((s) => s.y + s.h));
+      const ox = margin + (usableW - (maxX - minX)) / 2 - minX;
+      const oy = margin + (usableH - (maxY - minY)) / 2 - minY;
+      this.tiles.forEach((t, i) => {
+        const s = subset[i];
+        t.x = Math.round(s.x + ox);
+        t.y = Math.round(s.y + oy);
+        t.w = s.w;
+        t.h = s.h;
+        t.rotation = s.rotation;
+      });
+    } else {
+      const count = this.tiles.length;
+      const aspect = this.canvasW / Math.max(1, this.canvasH);
+      let bestCols = 1;
+      let bestScale = 0;
+      for (let cols = 1; cols <= count; cols++) {
+        const rows = Math.ceil(count / cols);
+        const cellW = (usableW - (cols - 1) * gap) / cols;
+        const cellH = (usableH - (rows - 1) * gap) / rows;
+        if (cellW <= 10 || cellH <= 10) continue;
+        const s = Math.min(cellW / Math.max(1, this.canvasW), cellH / Math.max(1, this.canvasH));
+        if (s > bestScale) {
+          bestScale = s;
+          bestCols = cols;
+        }
+      }
+      const rows = Math.ceil(count / bestCols);
+      const tw = Math.max(24, Math.round(this.canvasW * bestScale));
+      const th = Math.max(24, Math.round(tw / Math.max(0.05, aspect)));
+      const gridW = bestCols * tw + (bestCols - 1) * gap;
+      const gridH = rows * th + (rows - 1) * gap;
+      const sx = margin + (usableW - gridW) / 2;
+      const sy = margin + (usableH - gridH) / 2;
+      this.tiles.forEach((t, i) => {
+        const r = Math.floor(i / bestCols);
+        const c = i % bestCols;
+        t.w = tw;
+        t.h = th;
+        t.rotation = 0;
+        t.x = Math.round(sx + c * (tw + gap));
+        t.y = Math.round(sy + r * (th + gap));
+      });
+    }
   }
 
   rotateTile() {
@@ -2424,6 +2900,9 @@ export class StudioEngine {
     this.selectedTileId = copy.id;
     this.selectedTileIds = [copy.id];
     this.copies = this.tiles.length;
+    if (useStudio.getState().autoReflowPrint && this.tiles.length > 1) {
+      this.reflowExistingTilesSilent();
+    }
     this.renderPrint();
     this.drawPrintOverlay();
     this.sync();
@@ -2742,15 +3221,51 @@ export class StudioEngine {
     }
   }
 
+  private captureImages(): Map<string, { current: HTMLImageElement; original: HTMLImageElement }> {
+    const map = new Map<string, { current: HTMLImageElement; original: HTMLImageElement }>();
+    for (const l of this.layers) {
+      map.set(l.id, { current: l.current, original: l.original });
+    }
+    return map;
+  }
+
   private snapshot(): Snapshot {
+    const ui = useStudio.getState();
     return {
       canvasW: this.canvasW,
       canvasH: this.canvasH,
       presetId: this.presetId,
+      customPresetW: ui.customPresetW,
+      customPresetH: ui.customPresetH,
       frame: this.frame,
       cuttingBorder: this.cuttingBorder,
       caption: { ...this.caption },
       selectedId: this.selectedId,
+      selectedTileIds: [...this.selectedTileIds],
+      page: this.page,
+      tool: this.tool,
+      sidebar: ui.sidebar,
+      zoom: this.zoom,
+      panX: this.panX,
+      panY: this.panY,
+      printZoom: this.printZoom,
+      printPanX: this.printPanX,
+      printPanY: this.printPanY,
+      showGuide: this.showGuide,
+      showGrid: this.showGrid,
+      gridType: this.gridType,
+      gridSpacing: this.gridSpacing,
+      gridOpacity: this.gridOpacity,
+      showMeasurementRulers: ui.showMeasurementRulers,
+      showPrintRulers: ui.showPrintRulers,
+      faceDetectionEnabled: this.faceDetectionEnabled,
+      paperId: this.paperId,
+      customPaperWMm: this.customPaperWMm,
+      customPaperHMm: this.customPaperHMm,
+      gapMm: this.gapMm,
+      marginMm: this.marginMm,
+      packMode: this.packMode,
+      copies: this.copies,
       printTiles: this.tiles.map((t) => ({ ...t })),
       layers: this.layers.map((l) => ({
         id: l.id,
@@ -2769,51 +3284,182 @@ export class StudioEngine {
         strokes: JSON.parse(JSON.stringify(l.strokes)),
         currentSrc: l.current.src,
         originalSrc: l.original.src,
+        faceDetected: l.faceDetected,
+        faceConfidence: l.faceConfidence,
+        faceLandmarks: l.faceLandmarks ? { ...l.faceLandmarks } : undefined,
+        headTiltAngle: l.headTiltAngle,
+        faceSize: l.faceSize,
       })),
     };
   }
 
-  pushUndo() {
-    this.undo.push(this.snapshot());
+  pushUndo(label = "Edit", coalesceKey?: string) {
+    const now = Date.now();
+    const top = this.undo[this.undo.length - 1];
+    // Smart coalescing: merge rapid continuous tweaks (e.g. slider drags) into one history step
+    if (
+      coalesceKey &&
+      top &&
+      top.coalesceKey === coalesceKey &&
+      now - top.timestamp < COALESCE_WINDOW_MS
+    ) {
+      top.timestamp = now;
+      this.redo = [];
+      return;
+    }
+    this.undo.push({
+      label,
+      timestamp: now,
+      coalesceKey,
+      snap: this.snapshot(),
+      images: this.captureImages(),
+    });
     if (this.undo.length > MAX_HISTORY) this.undo.shift();
     this.redo = [];
     this.sync();
   }
 
   async undoAction() {
+    if (this.isRestoringHistory) return;
     if (!this.undo.length) {
       toast.message("Nothing to undo");
       return;
     }
-    this.redo.push(this.snapshot());
-    await this.restore(this.undo.pop()!);
-    toast.message("Undo");
+    this.isRestoringHistory = true;
+    try {
+      const target = this.undo.pop()!;
+      this.redo.push({
+        label: target.label,
+        timestamp: Date.now(),
+        snap: this.snapshot(),
+        images: this.captureImages(),
+      });
+      await this.restore(target.snap, target.images);
+      toast.message(`Undid: ${target.label}`);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Failed to undo";
+      toast.error(`Undo error: ${msg}`);
+    } finally {
+      this.isRestoringHistory = false;
+    }
   }
 
   async redoAction() {
+    if (this.isRestoringHistory) return;
     if (!this.redo.length) {
       toast.message("Nothing to redo");
       return;
     }
-    this.undo.push(this.snapshot());
-    await this.restore(this.redo.pop()!);
-    toast.message("Redo");
+    this.isRestoringHistory = true;
+    try {
+      const target = this.redo.pop()!;
+      this.undo.push({
+        label: target.label,
+        timestamp: Date.now(),
+        snap: this.snapshot(),
+        images: this.captureImages(),
+      });
+      await this.restore(target.snap, target.images);
+      toast.message(`Redid: ${target.label}`);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Failed to redo";
+      toast.error(`Redo error: ${msg}`);
+    } finally {
+      this.isRestoringHistory = false;
+    }
   }
 
-  private async restore(snap: Snapshot) {
+  async jumpToUndo(index: number) {
+    if (this.isRestoringHistory) return;
+    if (index < 0 || index >= this.undo.length) return;
+    this.isRestoringHistory = true;
+    try {
+      const target = this.undo[index];
+      // Push current state plus intermediate entries onto redo stack in reverse order
+      const redoToPush: HistoryEntry[] = [
+        {
+          label: this.undo[this.undo.length - 1]?.label ?? "Edit",
+          timestamp: Date.now(),
+          snap: this.snapshot(),
+          images: this.captureImages(),
+        },
+      ];
+      for (let i = this.undo.length - 1; i > index; i--) {
+        redoToPush.push(this.undo[i]);
+      }
+      this.redo.push(...redoToPush);
+      this.undo = this.undo.slice(0, index);
+      await this.restore(target.snap, target.images);
+      toast.message(`Reverted to before: ${target.label}`);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Failed to revert";
+      toast.error(`History error: ${msg}`);
+    } finally {
+      this.isRestoringHistory = false;
+    }
+  }
+
+  private async restore(
+    snap: Snapshot,
+    images?: Map<string, { current: HTMLImageElement; original: HTMLImageElement }>,
+    restoreView = false,
+  ) {
+    const prevW = this.canvasW;
+    const prevH = this.canvasH;
     this.canvasW = snap.canvasW;
     this.canvasH = snap.canvasH;
     this.presetId = snap.presetId;
     this.frame = snap.frame;
     this.cuttingBorder = snap.cuttingBorder;
     this.caption = { ...snap.caption };
+    if (snap.showGuide !== undefined) this.showGuide = snap.showGuide;
+    if (snap.showGrid !== undefined) this.showGrid = snap.showGrid;
+    if (snap.gridType !== undefined) this.gridType = snap.gridType;
+    if (snap.gridSpacing !== undefined) this.gridSpacing = snap.gridSpacing;
+    if (snap.gridOpacity !== undefined) this.gridOpacity = snap.gridOpacity;
+    if (snap.faceDetectionEnabled !== undefined) this.faceDetectionEnabled = snap.faceDetectionEnabled;
+    if (snap.paperId !== undefined) this.paperId = snap.paperId;
+    if (snap.customPaperWMm !== undefined) this.customPaperWMm = snap.customPaperWMm;
+    if (snap.customPaperHMm !== undefined) this.customPaperHMm = snap.customPaperHMm;
+    if (snap.gapMm !== undefined) this.gapMm = snap.gapMm;
+    if (snap.marginMm !== undefined) this.marginMm = snap.marginMm;
+    if (snap.packMode !== undefined) this.packMode = snap.packMode;
+    if (snap.copies !== undefined) this.copies = snap.copies;
+    if (restoreView) {
+      if (snap.page) this.page = snap.page;
+      if (snap.tool) this.tool = snap.tool;
+      if (snap.zoom !== undefined) this.zoom = snap.zoom;
+      if (snap.panX !== undefined) this.panX = snap.panX;
+      if (snap.panY !== undefined) this.panY = snap.panY;
+      if (snap.printZoom !== undefined) this.printZoom = snap.printZoom;
+      if (snap.printPanX !== undefined) this.printPanX = snap.printPanX;
+      if (snap.printPanY !== undefined) this.printPanY = snap.printPanY;
+      const patchExtra: Record<string, unknown> = {};
+      if (snap.sidebar) patchExtra.sidebar = snap.sidebar;
+      if (snap.customPresetW !== undefined) patchExtra.customPresetW = snap.customPresetW;
+      if (snap.customPresetH !== undefined) patchExtra.customPresetH = snap.customPresetH;
+      if (snap.showMeasurementRulers !== undefined) patchExtra.showMeasurementRulers = snap.showMeasurementRulers;
+      if (snap.showPrintRulers !== undefined) patchExtra.showPrintRulers = snap.showPrintRulers;
+      if (Object.keys(patchExtra).length) useStudio.getState().patch(patchExtra);
+    }
     this.tiles = snap.printTiles.map((t) => ({ ...t }));
+    this.selectedTileIds = snap.selectedTileIds ? [...snap.selectedTileIds] : [];
+    this.selectedTileId = this.selectedTileIds[0] ?? this.tiles[0]?.id ?? null;
+
     this.layers = await Promise.all(
       snap.layers.map(async (s) => {
-        const [current, original] = await Promise.all([
-          loadImageFromUrl(s.currentSrc),
-          loadImageFromUrl(s.originalSrc),
-        ]);
+        const cached = images?.get(s.id);
+        let current: HTMLImageElement;
+        let original: HTMLImageElement;
+        if (cached && cached.current.complete && cached.original.complete) {
+          current = cached.current;
+          original = cached.original;
+        } else {
+          [current, original] = await Promise.all([
+            loadImageFromUrl(s.currentSrc),
+            loadImageFromUrl(s.originalSrc),
+          ]);
+        }
         return {
           id: s.id,
           filename: s.filename,
@@ -2830,18 +3476,37 @@ export class StudioEngine {
           bgReplaced: s.bgReplaced,
           bgColor: s.bgColor,
           bgTolerance: s.bgTolerance,
-          strokes: s.strokes,
+          strokes: JSON.parse(JSON.stringify(s.strokes)),
+          faceDetected: s.faceDetected,
+          faceConfidence: s.faceConfidence,
+          faceLandmarks: s.faceLandmarks ? { ...s.faceLandmarks } : undefined,
+          headTiltAngle: s.headTiltAngle,
+          faceSize: s.faceSize,
         } satisfies Layer;
       }),
     );
+
     this.selectedId = snap.selectedId;
+    this.compareOriginal = false;
+    useStudio.getState().patch({ compareOriginal: false });
+    this.thumbCache.clear();
     this.applyCanvasSize(this.canvasW, this.canvasH, false);
+    this.invalidateCache();
+    this.layers.forEach((l) => this.invalidateLayerFilterCache(l.id));
+    if (restoreView) {
+      this.updateTransform();
+      this.updatePrintTransform();
+    } else if (prevW !== this.canvasW || prevH !== this.canvasH) {
+      this.fitView();
+    }
     this.renderAll();
+    this.renderPrint();
+    this.drawPrintOverlay();
     this.sync();
   }
 
   resetEdits() {
-    this.pushUndo();
+    this.pushUndo("Reset edits");
     this.layers.forEach((l) => {
       l.adjustments = cloneAdj();
       l.current = l.original;
@@ -2861,6 +3526,8 @@ export class StudioEngine {
     this.pushUndo();
     this.layers = [];
     this.selectedId = null;
+    this.tiles = [];
+    this.selectedTileIds = [];
     this.presetId = "passport_in";
     this.canvasW = 413;
     this.canvasH = 531;
@@ -2868,7 +3535,8 @@ export class StudioEngine {
     this.cuttingBorder = 0;
     this.caption = { ...this.caption, enabled: false, name: "", exam: "" };
     this.applyCanvasSize(413, 531, false);
-    this.repackPrint();
+    this.renderPrint();
+    this.drawPrintOverlay();
     this.renderAll();
     this.sync();
     void clearWorkspaceSnapshot();
@@ -3128,6 +3796,13 @@ export class StudioEngine {
     if (this.overlay && this.page === "editor" && this.drag.kind === "none" && !this.space) {
       const pt = this.canvasPoint(e, this.overlay);
       this.updateEditorCursor(pt);
+      if (this.tool === "brush") {
+        this.brushCursor = pt;
+        this.drawOverlay();
+      } else if (this.brushCursor) {
+        this.brushCursor = null;
+        this.drawOverlay();
+      }
     }
 
     if (this.drag.kind === "canvas-resize") {
@@ -3168,7 +3843,9 @@ export class StudioEngine {
       this.panX = nextPanX;
       this.panY = nextPanY;
       this.applyCanvasSize(newW, newH, true);
-      this.updateTransform();
+      // Setting canvas width/height clears the 2D buffer — re-render immediately so the image stays visible!
+      this.invalidateCache();
+      this.renderStudio();
       this.drawOverlay();
       return;
     }
@@ -3209,8 +3886,10 @@ export class StudioEngine {
           this.crop.h = this.canvasH - this.crop.y;
         }
 
-        this.crop.w = Math.max(MIN_SIZE, this.crop.w);
-        this.crop.h = Math.max(MIN_SIZE, this.crop.h);
+        this.crop.w = Math.max(MIN_SIZE, Math.min(this.canvasW, this.crop.w));
+        this.crop.h = Math.max(MIN_SIZE, Math.min(this.canvasH, this.crop.h));
+        this.crop.x = Math.max(0, Math.min(this.canvasW - this.crop.w, this.crop.x));
+        this.crop.y = Math.max(0, Math.min(this.canvasH - this.crop.h, this.crop.y));
       }
       useStudio.getState().patch({ cropW: this.crop.w, cropH: this.crop.h });
       this.drawOverlay();
@@ -3251,13 +3930,20 @@ export class StudioEngine {
 
     if (this.drag.kind === "marquee") {
       const pt = this.canvasPoint(e, this.overlay);
-      const w = pt.x - this.drag.origin.x;
-      const h = pt.y - this.drag.origin.y;
+      let dx = pt.x - this.drag.origin.x;
+      let dy = pt.y - this.drag.origin.y;
+      if (e.shiftKey) {
+        const size = Math.max(Math.abs(dx), Math.abs(dy));
+        dx = dx < 0 ? -size : size;
+        dy = dy < 0 ? -size : size;
+      }
+      const ex = this.drag.origin.x + dx;
+      const ey = this.drag.origin.y + dy;
       this.marquee = {
-        x: w < 0 ? pt.x : this.drag.origin.x,
-        y: h < 0 ? pt.y : this.drag.origin.y,
-        w: Math.abs(w),
-        h: Math.abs(h),
+        x: Math.min(this.drag.origin.x, ex),
+        y: Math.min(this.drag.origin.y, ey),
+        w: Math.abs(dx),
+        h: Math.abs(dy),
       };
       this.drawOverlay();
       return;
@@ -3265,16 +3951,11 @@ export class StudioEngine {
 
     if (this.drag.kind === "brush") {
       const pt = this.canvasPoint(e, this.overlay);
+      this.brushCursor = pt;
       const l = this.layerById(this.drag.id);
       const stroke = l?.strokes[l.strokes.length - 1];
       if (stroke?.points) {
-        // Throttle point collection - only add point if moved enough distance
         const lastPt = stroke.points[stroke.points.length - 1];
-        const dx = pt.x - lastPt.x;
-        const dy = pt.y - lastPt.y;
-        const dist = Math.sqrt(dx * dx + dy * dy);
-        
-        // Only add point if moved at least 2px (reduces points by ~50%)
         const localPt = { x: pt.x - l!.x, y: pt.y - l!.y };
         const dxLocal = localPt.x - lastPt.x;
         const dyLocal = localPt.y - lastPt.y;
@@ -3288,6 +3969,7 @@ export class StudioEngine {
           this.renderStudio();
         }
       }
+      this.drawOverlay();
       return;
     }
 
@@ -3837,6 +4519,334 @@ export class StudioEngine {
     toast.success(`Straightened by ${Math.abs(tilt).toFixed(1)}°`);
   }
 
+  /**
+   * Fast local analyzer that classifies a layer as a portrait/passport photo
+   * or a document/ID card scan, returning key histogram statistics.
+   */
+  private analyzeLayerContent(img: HTMLImageElement, filename: string) {
+    const s = 96;
+    const c = document.createElement("canvas");
+    c.width = s;
+    c.height = s;
+    const ctx = c.getContext("2d", { willReadFrequently: true });
+    if (!ctx) {
+      return {
+        isDocHint: false,
+        meanL: 128,
+        p5: 15,
+        p95: 240,
+        range: 225,
+        avgR: 128,
+        avgB: 128,
+        whiteShare: 0,
+        avgSat: 0.25,
+        skinShare: 0,
+        edgeDensity: 0,
+      };
+    }
+    ctx.drawImage(img, 0, 0, s, s);
+    const d = ctx.getImageData(0, 0, s, s).data;
+    const lums: number[] = [];
+    let sumR = 0;
+    let sumB = 0;
+    let sumSat = 0;
+    let whiteCount = 0;
+    let skinCount = 0;
+    let edgeCount = 0;
+    let count = 0;
+
+    for (let y = 0; y < s; y++) {
+      for (let x = 0; x < s; x++) {
+        const i = (y * s + x) * 4;
+        if (d[i + 3] < 128) continue;
+        const r = d[i];
+        const g = d[i + 1];
+        const b = d[i + 2];
+        const l = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        const maxC = Math.max(r, g, b);
+        const minC = Math.min(r, g, b);
+        const sat = maxC > 0 ? (maxC - minC) / maxC : 0;
+
+        lums.push(l);
+        sumR += r;
+        sumB += b;
+        sumSat += sat;
+        if (l > 205 && sat < 0.16) whiteCount++;
+
+        // YCbCr skin-tone range
+        const cb = 128 - 0.168736 * r - 0.331264 * g + 0.5 * b;
+        const cr = 128 + 0.5 * r - 0.418688 * g - 0.081312 * b;
+        if (l > 65 && cb >= 77 && cb <= 127 && cr >= 133 && cr <= 173) skinCount++;
+
+        if (x > 0 && y > 0) {
+          const iLeft = i - 4;
+          const iTop = i - s * 4;
+          const dlx = Math.abs(l - (0.2126 * d[iLeft] + 0.7152 * d[iLeft + 1] + 0.0722 * d[iLeft + 2]));
+          const dly = Math.abs(l - (0.2126 * d[iTop] + 0.7152 * d[iTop + 1] + 0.0722 * d[iTop + 2]));
+          if (dlx > 36 || dly > 36) edgeCount++;
+        }
+        count++;
+      }
+    }
+
+    if (!count) {
+      return {
+        isDocHint: false,
+        meanL: 128,
+        p5: 15,
+        p95: 240,
+        range: 225,
+        avgR: 128,
+        avgB: 128,
+        whiteShare: 0,
+        avgSat: 0.25,
+        skinShare: 0,
+        edgeDensity: 0,
+      };
+    }
+
+    lums.sort((a, b) => a - b);
+    const meanL = lums.reduce((a, b) => a + b, 0) / count;
+    const p5 = lums[Math.floor(count * 0.05)] ?? 0;
+    const p95 = lums[Math.min(count - 1, Math.floor(count * 0.95))] ?? 255;
+    const range = Math.max(20, p95 - p5);
+    const whiteShare = whiteCount / count;
+    const avgSat = sumSat / count;
+    const skinShare = skinCount / count;
+    const edgeDensity = edgeCount / count;
+    const nameLower = filename.toLowerCase();
+    const docNameMatch =
+      /(doc|aadhar|aadhaar|pan|scan|receipt|bill|invoice|cert|marksheet|form|letter|page|pdf|license|id_?card)/.test(
+        nameLower,
+      );
+    const isDocHint =
+      docNameMatch ||
+      (whiteShare > 0.42 && avgSat < 0.22 && skinShare < 0.14) ||
+      (edgeDensity > 0.14 && avgSat < 0.2 && skinShare < 0.12);
+
+    return {
+      isDocHint,
+      meanL,
+      p5,
+      p95,
+      range,
+      avgR: sumR / count,
+      avgB: sumB / count,
+      whiteShare,
+      avgSat,
+      skinShare,
+      edgeDensity,
+    };
+  }
+
+  /**
+   * One-click intelligent pipeline: detects whether each visible photo is a
+   * portrait/passport photo or a document/ID scan and applies the best preset,
+   * alignment, straightening, and enhancement automatically.
+   */
+  async magicAutoProcess() {
+    const visible = this.layers.filter((l) => l.visible);
+    if (!visible.length) {
+      toast.message("Import a photo or document first");
+      return;
+    }
+
+    useStudio.getState().patch({
+      processing: true,
+      processingLabel: `Magic optimizing ${visible.length} image${visible.length > 1 ? "s" : ""}...`,
+    });
+
+    try {
+      this.pushUndo("Magic Auto");
+      let portraitCount = 0;
+      let docCount = 0;
+      let straightenedCount = 0;
+      const canTryFaceAI = typeof navigator === "undefined" || navigator.onLine !== false;
+
+      // Determine primary preset adjustment if there is a single active layer
+      const primary = visible[visible.length - 1];
+      const primaryStats = this.analyzeLayerContent(primary.current, primary.filename);
+      const primaryAspect = primary.current.width / Math.max(1, primary.current.height);
+
+      let primaryFace: Awaited<ReturnType<typeof detectFace>> | null = null;
+      if (canTryFaceAI && !primaryStats.isDocHint) {
+        try {
+          await initializeFaceDetector();
+          primaryFace = await detectFace(primary.current, primary.current.width, primary.current.height);
+        } catch {
+          primaryFace = null;
+        }
+      }
+
+      const primaryIsDoc =
+        primaryStats.isDocHint ||
+        (!primaryFace?.detected && primaryStats.skinShare < 0.08 && (primaryAspect > 1.3 || primaryStats.whiteShare > 0.35));
+
+      if (visible.length === 1) {
+        if (primaryIsDoc) {
+          const targetPreset: PresetId = primaryAspect >= 1.28 ? "pan_card" : "a4_scan";
+          const preset = PRESETS[targetPreset];
+          this.presetId = targetPreset;
+          this.applyCanvasSize(preset.w, preset.h, false);
+          this.showGuide = false;
+        } else {
+          if (this.presetId === "pan_card" || this.presetId === "a4_scan") {
+            const preset = PRESETS.passport_in;
+            this.presetId = "passport_in";
+            this.applyCanvasSize(preset.w, preset.h, false);
+          }
+          this.showGuide = true;
+        }
+      }
+
+      for (const l of visible) {
+        const stats = l.id === primary.id ? primaryStats : this.analyzeLayerContent(l.current, l.filename);
+        let faceRes = l.id === primary.id ? primaryFace : null;
+
+        if (l.id !== primary.id && canTryFaceAI && !stats.isDocHint) {
+          try {
+            faceRes = await detectFace(l.current, l.current.width, l.current.height);
+          } catch {
+            faceRes = null;
+          }
+        }
+
+        const imgAspect = l.current.width / Math.max(1, l.current.height);
+        const isDoc =
+          faceRes?.detected
+            ? false
+            : stats.isDocHint || (stats.skinShare < 0.08 && (imgAspect > 1.3 || stats.whiteShare > 0.35));
+
+        if (isDoc) {
+          docCount++;
+          // Fit cleanly with small margin inside canvas
+          const scale = Math.min(this.canvasW / Math.max(1, l.current.width), this.canvasH / Math.max(1, l.current.height));
+          l.w = Math.round(l.current.width * scale * 0.96);
+          l.h = Math.round(l.current.height * scale * 0.96);
+          l.x = Math.round((this.canvasW - l.w) / 2);
+          l.y = Math.round((this.canvasH - l.h) / 2);
+          l.aspect = l.w / Math.max(1, l.h);
+
+          // Adaptive document clarity: lift dull paper, sharpen text contrast, cut yellow cast
+          const brightness = Math.round(Math.max(106, Math.min(138, 110 + Math.max(0, 190 - stats.p95) * 0.45)));
+          const contrast = Math.round(Math.max(122, Math.min(156, 128 + (220 - stats.range) * 0.25)));
+          l.adjustments = {
+            brightness,
+            contrast,
+            saturation: 12,
+            warmth: 0,
+            smoothing: 0,
+          };
+          l.faceDetected = false;
+          this.invalidateLayerFilterCache(l.id);
+        } else {
+          portraitCount++;
+          // Straighten head tilt automatically if face detected with measurable roll
+          if (faceRes?.detected && faceRes.landmarks) {
+            l.faceDetected = true;
+            l.faceConfidence = faceRes.confidence;
+            l.faceLandmarks = {
+              leftEye: faceRes.landmarks.leftEye,
+              rightEye: faceRes.landmarks.rightEye,
+              noseTip: faceRes.landmarks.noseTip,
+              mouthCenter: faceRes.landmarks.mouthCenter,
+            };
+            l.headTiltAngle = faceRes.headTiltAngle ?? 0;
+            l.faceSize = faceRes.faceSize;
+
+            if (Math.abs(l.headTiltAngle) >= 1.2 && Math.abs(l.headTiltAngle) <= 14) {
+              const rad = (-l.headTiltAngle * Math.PI) / 180;
+              const absCos = Math.abs(Math.cos(rad));
+              const absSin = Math.abs(Math.sin(rad));
+              const cover = Math.max(
+                absCos + absSin * (l.current.height / Math.max(1, l.current.width)),
+                absCos + absSin * (l.current.width / Math.max(1, l.current.height)),
+              );
+              const rc = document.createElement("canvas");
+              rc.width = l.current.width;
+              rc.height = l.current.height;
+              const rctx = rc.getContext("2d");
+              if (rctx) {
+                rctx.fillStyle = l.bgReplaced ? l.bgColor : "#ffffff";
+                rctx.fillRect(0, 0, rc.width, rc.height);
+                rctx.translate(rc.width / 2, rc.height / 2);
+                rctx.rotate(rad);
+                rctx.scale(cover, cover);
+                rctx.drawImage(l.current, -l.current.width / 2, -l.current.height / 2);
+                l.current = await canvasToImage(rc);
+                l.strokes = [];
+                l.headTiltAngle = 0;
+                clearBgRemovalCache(l);
+                straightenedCount++;
+              }
+            }
+          }
+
+          // Cover-fit portrait cleanly onto preset frame
+          const scale = Math.max(this.canvasW / Math.max(1, l.current.width), this.canvasH / Math.max(1, l.current.height));
+          l.w = Math.round(l.current.width * scale);
+          l.h = Math.round(l.current.height * scale);
+          l.x = Math.round((this.canvasW - l.w) / 2);
+          l.y = Math.round((this.canvasH - l.h) / 2);
+          l.aspect = l.w / Math.max(1, l.h);
+
+          // Align eyes inside passport oval guide if detected
+          if (l.faceDetected && l.faceLandmarks && l.current.width > 0 && l.current.height > 0) {
+            const preset = GUIDE_PRESETS[this.guidePreset];
+            const aspectRatio = this.canvasW / Math.max(1, this.canvasH);
+            const f = aspectRatio > 0.9 ? 0.85 : 1;
+            const faceY = this.canvasH * preset.faceTopInset * f;
+            const faceH = this.canvasH * (1 - (preset.faceTopInset + preset.faceBottomInset) * f);
+            const targetEyeY = faceY + faceH * preset.eyeLinePosition;
+            const eyeImgX = (l.faceLandmarks.leftEye.x + l.faceLandmarks.rightEye.x) / 2;
+            const eyeImgY = (l.faceLandmarks.leftEye.y + l.faceLandmarks.rightEye.y) / 2;
+            const layerEyeX = l.x + (eyeImgX / l.current.width) * l.w;
+            const layerEyeY = l.y + (eyeImgY / l.current.height) * l.h;
+            l.x += this.canvasW / 2 - layerEyeX;
+            l.y += targetEyeY - layerEyeY;
+            l.x = Math.max(this.canvasW - l.w, Math.min(0, l.x));
+            l.y = Math.max(this.canvasH - l.h, Math.min(0, l.y));
+          }
+
+          // Smart exposure & color balance (gentle studio portrait polish)
+          l.adjustments = {
+            brightness: Math.round(Math.max(88, Math.min(132, 100 + (138 - stats.meanL) * 0.5))),
+            contrast: Math.round(Math.max(96, Math.min(126, 100 + (195 - stats.range) * 0.2))),
+            warmth: Math.round(Math.max(-18, Math.min(18, (stats.avgB - stats.avgR) * 0.18))),
+            saturation: Math.round(Math.max(96, Math.min(114, stats.range < 130 ? 110 : 103))),
+            smoothing: 0,
+          };
+          this.invalidateLayerFilterCache(l.id);
+        }
+      }
+
+      this.invalidateCache();
+      this.fitView();
+      this.renderAll();
+      this.sync();
+
+      const parts: string[] = [];
+      if (portraitCount > 0) parts.push(`${portraitCount} portrait${portraitCount > 1 ? "s" : ""} aligned & enhanced`);
+      if (docCount > 0) parts.push(`${docCount} document${docCount > 1 ? "s" : ""} cleaned & fitted`);
+      if (straightenedCount > 0) parts.push(`${straightenedCount} straightened`);
+
+      toast.success(`Magic complete: ${parts.join(", ")}`, {
+        action:
+          portraitCount > 0
+            ? {
+                label: "Remove BG",
+                onClick: () => void this.removeBackground(),
+              }
+            : undefined,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Unknown error";
+      toast.error(`Magic failed: ${msg}`);
+    } finally {
+      useStudio.getState().patch({ processing: false, processingLabel: "" });
+    }
+  }
+
   renderStudio() {
     const ctx = this.ctx;
     const canvas = this.main;
@@ -3850,12 +4860,14 @@ export class StudioEngine {
         if (!l.visible) return;
         ctx.drawImage(l.original, l.x, l.y, l.w, l.h);
       });
+      this.emitPreviewRender("editor");
       return;
     }
 
     if (this.cacheValid && this.cachedCanvas) {
       ctx.clearRect(0, 0, canvas.width, canvas.height);
       ctx.drawImage(this.cachedCanvas, 0, 0);
+      this.emitPreviewRender("editor");
       return;
     }
 
@@ -3865,6 +4877,7 @@ export class StudioEngine {
       ctx.clearRect(0, 0, canvas.width, canvas.height);
       ctx.drawImage(this.cachedCanvas, 0, 0);
     }
+    this.emitPreviewRender("editor");
   }
 
   private rebuildCache() {
@@ -4374,6 +5387,23 @@ export class StudioEngine {
       this.drawFaceGuide(ctx);
       this.drawICAOWarnings(ctx);
     }
+    if (this.tool === "brush" && this.brushCursor) {
+      const r = Math.max(2, this.brushSize / 2);
+      ctx.save();
+      ctx.beginPath();
+      if (this.brushShape === "square") {
+        ctx.rect(this.brushCursor.x - r, this.brushCursor.y - r, r * 2, r * 2);
+      } else {
+        ctx.arc(this.brushCursor.x, this.brushCursor.y, r, 0, Math.PI * 2);
+      }
+      ctx.strokeStyle = "rgba(255, 255, 255, 0.9)";
+      ctx.lineWidth = 2;
+      ctx.stroke();
+      ctx.strokeStyle = "rgba(24, 24, 27, 0.85)";
+      ctx.lineWidth = 1;
+      ctx.stroke();
+      ctx.restore();
+    }
   }
 
   private drawFaceGuide(ctx: CanvasRenderingContext2D) {
@@ -4757,7 +5787,8 @@ export class StudioEngine {
       }
     });
 
-    const label = `${w} × ${h} px  ·  ${cmLabel(w, h)}`;
+    const unitMode = useStudio.getState().unitMode;
+    const label = formatSize(w, h, unitMode);
     ctx.font = "600 11px 'Inter', sans-serif";
     const tw = ctx.measureText(label).width + 18;
     const labelY = h + 8;
@@ -4771,7 +5802,7 @@ export class StudioEngine {
     ctx.fillText(label, w / 2, labelY + 15);
 
     if (this.drag.kind === "canvas-resize") {
-      const tooltipText = `${w} × ${h} px`;
+      const tooltipText = formatSize(w, h, unitMode);
       ctx.font = "700 14px 'Inter', sans-serif";
       const tooltipW = ctx.measureText(tooltipText).width + 24;
       const tooltipX = w / 2 - tooltipW / 2;
@@ -4934,6 +5965,7 @@ export class StudioEngine {
       ctx.textAlign = "center";
       ctx.fillText(`${shop.name}${shop.phone ? "  ·  " + shop.phone : ""}`, sheetW / 2, sheetH - 16);
     }
+    this.emitPreviewRender("print");
   }
 
   private blitLayer(ctx: CanvasRenderingContext2D, l: Layer, x: number, y: number, w: number, h: number) {
@@ -5525,6 +6557,12 @@ export class StudioEngine {
       bill: this.tiles.length * shop.rate,
       canUndo: this.undo.length > 0,
       canRedo: this.redo.length > 0,
+      undoLabel: this.undo[this.undo.length - 1]?.label ?? null,
+      redoLabel: this.redo[this.redo.length - 1]?.label ?? null,
+      undoHistory: this.undo
+        .map((e, index) => ({ index, label: e.label }))
+        .slice(-10)
+        .reverse(),
       marqueeActive: !!this.marquee,
       cropActive: this.tool === "crop",
     });

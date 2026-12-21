@@ -82,32 +82,32 @@ export function EditorStage() {
         )}
         <div
           className={cn(
-            "absolute bottom-2 z-20 flex items-center gap-0.5 rounded-full border border-border/80 bg-card/90 px-1.5 py-0.5 text-xs shadow-[var(--shadow-floating)] backdrop-blur-md md:bottom-3 md:gap-1.5 md:px-2.5 md:py-1",
-            showMeasurementRulers ? "left-7 md:left-8" : "left-2.5 md:left-4",
+            "absolute bottom-2 z-20 flex items-center gap-0.5 rounded-full border border-border/80 bg-card/92 px-1 py-0.5 text-[11px] shadow-[var(--shadow-floating)] backdrop-blur-md md:bottom-3 md:gap-1 md:px-2",
+            showMeasurementRulers ? "left-7 md:left-8" : "left-2.5 md:left-3",
           )}
         >
           <button
             type="button"
-            className="flex size-7 items-center justify-center rounded-md hover:bg-muted md:size-6"
+            className="flex size-6 items-center justify-center rounded-full hover:bg-muted"
             onClick={() => studio.nudgeZoom(-0.1)}
             aria-label="Zoom out"
           >
-            <Minus className="size-3.5" />
+            <Minus className="size-3" />
           </button>
-          <span className="w-10 text-center font-mono font-medium tabular-nums">{Math.round(zoom * 100)}%</span>
+          <span className="w-9 text-center font-mono text-[11px] font-medium tabular-nums">{Math.round(zoom * 100)}%</span>
           <button
             type="button"
-            className="flex size-7 items-center justify-center rounded-md hover:bg-muted md:size-6"
+            className="flex size-6 items-center justify-center rounded-full hover:bg-muted"
             onClick={() => studio.nudgeZoom(0.1)}
             aria-label="Zoom in"
           >
-            <Plus className="size-3.5" />
+            <Plus className="size-3" />
           </button>
-          <div className="h-4 w-px bg-border" />
-          <Button size="sm" variant="secondary" className="h-7 px-2" onClick={() => studio.fitView()}>
+          <div className="h-3.5 w-px bg-border" />
+          <Button size="sm" variant="secondary" className="h-6 rounded-full px-2 text-[10.5px]" onClick={() => studio.fitView()}>
             Fit
           </Button>
-          <Button size="sm" variant="ghost" className="hidden h-7 px-2 sm:inline-flex" onClick={() => studio.resetView()}>
+          <Button size="sm" variant="ghost" className="hidden h-6 rounded-full px-2 text-[10.5px] sm:inline-flex" onClick={() => studio.resetView()}>
             100%
           </Button>
           {selectedLayer && (

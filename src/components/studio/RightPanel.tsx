@@ -69,15 +69,26 @@ function AdjustPane() {
         </button>
       </div>
 
-      <Button
-        size="sm"
-        className="w-full gap-1.5"
-        onClick={() => studio.smartAutoEnhance()}
-        title="Analyzes image brightness, dynamic range, and color cast to auto-correct exposure"
-      >
-        <Sparkles className="size-3.5" />
-        Smart Auto-Enhance
-      </Button>
+      <div className="grid grid-cols-2 gap-1.5">
+        <Button
+          size="sm"
+          className="w-full gap-1.5"
+          onClick={() => void studio.magicAutoProcess()}
+          title="Auto-detects portrait vs document and runs alignment, straightening & optimal enhancement"
+        >
+          <Sparkles className="size-3.5" />
+          Magic Auto
+        </Button>
+        <Button
+          size="sm"
+          variant="outline"
+          className="w-full gap-1.5"
+          onClick={() => studio.smartAutoEnhance()}
+          title="Analyzes image brightness, dynamic range, and color cast to auto-correct exposure"
+        >
+          Auto Enhance
+        </Button>
+      </div>
 
       <Field label="Color presets">
         <div className="grid grid-cols-3 gap-1.5">
@@ -134,10 +145,29 @@ function AdjustPane() {
       )}
 
       {selected && (
-        <div className="rounded-xl bg-muted/60 p-3 text-2xs text-muted-foreground">
-          <div className="mb-1 font-medium uppercase tracking-wider text-foreground">File info</div>
-          <div className="font-mono">{selected.filename}</div>
-          <div className="mt-0.5 font-mono">{Math.round(selected.w)} × {Math.round(selected.h)} px on canvas</div>
+        <div className="space-y-1 rounded-xl bg-muted/60 p-3 text-2xs text-muted-foreground">
+          <div className="font-medium uppercase tracking-wider text-foreground">File info</div>
+          <div className="truncate font-mono">{selected.filename}</div>
+          <div className="font-mono">{Math.round(selected.w)} × {Math.round(selected.h)} px on canvas</div>
+          {selected.effectiveDpi !== undefined && (
+            <div
+              className={cn(
+                "font-medium",
+                selected.effectiveDpi >= 300
+                  ? "text-success"
+                  : selected.effectiveDpi >= 200
+                    ? "text-warning"
+                    : "text-destructive",
+              )}
+            >
+              {selected.effectiveDpi} DPI ·{" "}
+              {selected.effectiveDpi >= 300
+                ? "Sharp for print"
+                : selected.effectiveDpi >= 200
+                  ? "Acceptable quality"
+                  : "Low resolution"}
+            </div>
+          )}
         </div>
       )}
     </div>
@@ -148,6 +178,9 @@ function LayersPane() {
   const layers = useStudio((s) => s.layers);
   const selectedId = useStudio((s) => s.selectedId);
   const unitMode = useStudio((s) => s.unitMode);
+  if (layers.length === 0) {
+    return <p className="text-xs text-muted-foreground">No layers yet.</p>;
+  }
   return (
     <div className="space-y-2">
       <div className="mb-2 flex items-center justify-between">

@@ -238,6 +238,14 @@
   background: color-mix(in oklab, var(--foreground) 28%, transparent);
 }
 
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
 @media print {
   html,
   body {

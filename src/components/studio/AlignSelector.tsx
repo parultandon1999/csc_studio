@@ -29,9 +29,11 @@ const ALIGN_OPTIONS = [
 export function AlignSelector() {
   const [open, setOpen] = useState(false);
   const selectedTileIds = useStudio((s) => s.selectedTileIds);
+  const tileCount = useStudio((s) => s.tileCount);
   
-  const hasSelection = selectedTileIds.length > 0;
-  const needsMultiple = selectedTileIds.length < 2;
+  const hasTiles = tileCount > 0;
+  const targetCount = selectedTileIds.length > 0 ? selectedTileIds.length : tileCount;
+  const needsMultiple = targetCount < 2;
 
   return (
     <Popover.Root open={open} onOpenChange={setOpen}>
@@ -39,8 +41,8 @@ export function AlignSelector() {
         <Button
           size="icon-sm"
           variant="ghost"
-          title={hasSelection ? "Align tiles" : "Select tiles to align"}
-          disabled={!hasSelection}
+          title={hasTiles ? "Align tiles" : "Add tiles to align"}
+          disabled={!hasTiles}
         >
           <AlignCenterHorizontal className="size-4" />
         </Button>

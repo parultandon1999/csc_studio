@@ -1,16 +1,64 @@
-import { memo, useEffect, useRef, type RefObject } from "react";
+import { memo, useEffect, useRef, useState, type RefObject } from "react";
+import * as Popover from "@radix-ui/react-popover";
 import { studio } from "@/lib/studio/engine";
 import { DPI } from "@/lib/studio/presets";
-import { useStudio } from "@/lib/studio/store";
+import { persistUnitMode, useStudio, type UnitMode } from "@/lib/studio/store";
+import { cn } from "@/lib/utils";
 
 const RULER_SIZE = 22;
 
 type DisplayUnit = "px" | "mm" | "cm" | "in";
 
+const QUICK_UNITS: Array<{ value: UnitMode; label: string; hint: string }> = [
+  { value: "px", label: "PX", hint: "Pixels" },
+  { value: "mm", label: "MM", hint: "Millimeters" },
+  { value: "cm", label: "CM", hint: "Centimeters" },
+  { value: "in", label: "IN", hint: "Inches" },
+  { value: "px_mm", label: "PX+MM", hint: "Dual" },
+  { value: "px_cm", label: "PX+CM", hint: "Dual" },
+  { value: "px_in", label: "PX+IN", hint: "Dual" },
+];
+
 function resolveDisplayUnit(unitMode: string): DisplayUnit {
   const part = unitMode.includes("_") ? unitMode.split("_")[1] : unitMode;
   if (part === "mm" || part === "cm" || part === "in" || part === "px") return part;
   return "px";
+}
+
+function smartMinorDivs(unit: DisplayUnit, majorPx: number, majorStep: number): number {
+  if (unit === "in") {
+    if (majorPx >= 96) return 8; // 1/8 inch ticks
+    if (majorPx >= 52) return 4; // 1/4 inch ticks
+    return 2;
+  }
+  if (unit === "cm") {
+    if (majorStep === 1 && majorPx >= 56) return 10; // exact 1mm sub-ticks!
+    if (majorPx >= 48) return 5;
+    return 2;
+  }
+  if (unit === "mm") {
+    if (majorStep === 10 && majorPx >= 56) return 10;
+    if (majorPx >= 48) return 5;
+    return 2;
+  }
+  // px
+  if (majorStep >= 100 && majorPx >= 64) return 10;
+  if (majorStep >= 10 && majorPx >= 40) return 5;
+  return 2;
+}
+
+function formatCoordValue(val: number, unit: DisplayUnit): string {
+  switch (unit) {
+    case "in":
+      return val.toFixed(2);
+    case "cm":
+      return val.toFixed(2);
+    case "mm":
+      return val.toFixed(1);
+    case "px":
+    default:
+      return String(Math.round(val));
+  }
 }
 
 function pxPerUnit(unit: DisplayUnit): number {
@@ -67,11 +115,16 @@ export const StageRulers = memo(function StageRulers({
 }: StageRulersProps) {
   const topCanvasRef = useRef<HTMLCanvasElement>(null);
   const leftCanvasRef = useRef<HTMLCanvasElement>(null);
+  const coordRef = useRef<HTMLDivElement>(null);
   const cursorRef = useRef<{ x: number; y: number } | null>(null);
   const rafRef = useRef<number | null>(null);
+  const [unitOpen, setUnitOpen] = useState(false);
 
   const unitMode = useStudio((s) => s.unitMode);
   const theme = useStudio((s) => s.theme);
+  const selectedLayer = useStudio((s) =>
+    targetId === "main-canvas" ? s.layers.find((l) => l.id === s.selectedId) : undefined,
+  );
   const displayUnit = resolveDisplayUnit(unitMode);
 
   useEffect(() => {
@@ -116,17 +169,31 @@ export const StageRulers = memo(function StageRulers({
       const unitToScreenY = screenPxPerLogicalY * ppu;
       const candidates = stepCandidates(displayUnit);
       const majorStepX =
-        candidates.find((c) => c * unitToScreenX >= 60) ?? candidates[candidates.length - 1];
+        candidates.find((c) => c * unitToScreenX >= 58) ?? candidates[candidates.length - 1];
       const majorStepY =
-        candidates.find((c) => c * unitToScreenY >= 60) ?? candidates[candidates.length - 1];
-      const minorDivs = displayUnit === "in" ? 4 : displayUnit === "mm" ? 5 : 5;
-      const minorStepX = majorStepX / minorDivs;
-      const minorStepY = majorStepY / minorDivs;
+        candidates.find((c) => c * unitToScreenY >= 58) ?? candidates[candidates.length - 1];
+      const minorDivsX = smartMinorDivs(displayUnit, majorStepX * unitToScreenX, majorStepX);
+      const minorDivsY = smartMinorDivs(displayUnit, majorStepY * unitToScreenY, majorStepY);
+      const minorStepX = majorStepX / minorDivsX;
+      const minorStepY = majorStepY / minorDivsY;
 
       const logicalSpanUnitX = logicalWidth / ppu;
       const logicalSpanUnitY = logicalHeight / ppu;
       const originX = targetRect.left - hostRect.left - RULER_SIZE;
       const originY = targetRect.top - hostRect.top - RULER_SIZE;
+
+      // Update live coordinate readout pill directly (zero React re-renders)
+      const coordEl = coordRef.current;
+      if (coordEl) {
+        if (cursorRef.current) {
+          const ux = (cursorRef.current.x - RULER_SIZE - originX) / Math.max(0.0001, unitToScreenX);
+          const uy = (cursorRef.current.y - RULER_SIZE - originY) / Math.max(0.0001, unitToScreenY);
+          coordEl.textContent = `${formatCoordValue(ux, displayUnit)} , ${formatCoordValue(uy, displayUnit)} ${displayUnit}`;
+          coordEl.style.opacity = "1";
+        } else {
+          coordEl.style.opacity = "0";
+        }
+      }
 
       // ---- Horizontal ruler ----
       const hW = Math.max(1, Math.floor(hostRect.width - RULER_SIZE));
@@ -151,6 +218,18 @@ export const StageRulers = memo(function StageRulers({
           hctx.fillRect(spanStart, 0, spanEnd - spanStart, hH);
         }
 
+        // Highlight active selected photo span on ruler
+        if (selectedLayer) {
+          const lx0 = originX + selectedLayer.x * screenPxPerLogicalX;
+          const lx1 = originX + (selectedLayer.x + selectedLayer.w) * screenPxPerLogicalX;
+          const s0 = Math.max(0, lx0);
+          const s1 = Math.min(hW, lx1);
+          if (s1 > s0) {
+            hctx.fillStyle = theme === "dark" ? "rgba(59, 130, 246, 0.24)" : "rgba(37, 99, 235, 0.16)";
+            hctx.fillRect(s0, hH - 3, s1 - s0, 3);
+          }
+        }
+
         const startUnitX = Math.floor(-originX / Math.max(0.0001, unitToScreenX) / minorStepX) * minorStepX;
         const endUnitX = Math.ceil((hW - originX) / Math.max(0.0001, unitToScreenX) / minorStepX) * minorStepX;
 
@@ -163,7 +242,7 @@ export const StageRulers = memo(function StageRulers({
           const sx = Math.round(originX + u * unitToScreenX) + 0.5;
           if (sx < -2 || sx > hW + 2) continue;
           const idx = Math.round(u / minorStepX);
-          const isMajor = Math.abs(idx % minorDivs) === 0;
+          const isMajor = Math.abs(idx % minorDivsX) === 0;
           const inCanvas = u >= -0.0001 && u <= logicalSpanUnitX + 0.0001;
 
           hctx.strokeStyle = isMajor
@@ -172,7 +251,7 @@ export const StageRulers = memo(function StageRulers({
               : colors.text
             : colors.border;
           hctx.lineWidth = 1;
-          const tickH = isMajor ? 10 : idx % 2 === 0 ? 6 : 4;
+          const tickH = isMajor ? 10 : minorDivsX >= 8 && Math.abs(idx % (minorDivsX / 2)) === 0 ? 7.5 : idx % 2 === 0 ? 5.5 : 3.5;
           hctx.beginPath();
           hctx.moveTo(sx, hH - tickH);
           hctx.lineTo(sx, hH);
@@ -239,6 +318,17 @@ export const StageRulers = memo(function StageRulers({
           vctx.fillRect(0, spanStart, vW, spanEnd - spanStart);
         }
 
+        if (selectedLayer) {
+          const ly0 = originY + selectedLayer.y * screenPxPerLogicalY;
+          const ly1 = originY + (selectedLayer.y + selectedLayer.h) * screenPxPerLogicalY;
+          const s0 = Math.max(0, ly0);
+          const s1 = Math.min(vH, ly1);
+          if (s1 > s0) {
+            vctx.fillStyle = theme === "dark" ? "rgba(59, 130, 246, 0.24)" : "rgba(37, 99, 235, 0.16)";
+            vctx.fillRect(vW - 3, s0, 3, s1 - s0);
+          }
+        }
+
         const startUnitY = Math.floor(-originY / Math.max(0.0001, unitToScreenY) / minorStepY) * minorStepY;
         const endUnitY = Math.ceil((vH - originY) / Math.max(0.0001, unitToScreenY) / minorStepY) * minorStepY;
 
@@ -251,7 +341,7 @@ export const StageRulers = memo(function StageRulers({
           const sy = Math.round(originY + u * unitToScreenY) + 0.5;
           if (sy < -2 || sy > vH + 2) continue;
           const idx = Math.round(u / minorStepY);
-          const isMajor = Math.abs(idx % minorDivs) === 0;
+          const isMajor = Math.abs(idx % minorDivsY) === 0;
           const inCanvas = u >= -0.0001 && u <= logicalSpanUnitY + 0.0001;
 
           vctx.strokeStyle = isMajor
@@ -260,7 +350,7 @@ export const StageRulers = memo(function StageRulers({
               : colors.text
             : colors.border;
           vctx.lineWidth = 1;
-          const tickW = isMajor ? 10 : idx % 2 === 0 ? 6 : 4;
+          const tickW = isMajor ? 10 : minorDivsY >= 8 && Math.abs(idx % (minorDivsY / 2)) === 0 ? 7.5 : idx % 2 === 0 ? 5.5 : 3.5;
           vctx.beginPath();
           vctx.moveTo(vW - tickW, sy);
           vctx.lineTo(vW, sy);
@@ -340,17 +430,80 @@ export const StageRulers = memo(function StageRulers({
       if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
       rafRef.current = null;
     };
-  }, [hostRef, targetId, logicalWidth, logicalHeight, displayUnit, theme]);
+  }, [hostRef, targetId, logicalWidth, logicalHeight, displayUnit, theme, selectedLayer]);
+
+  const selectUnit = (mode: UnitMode) => {
+    persistUnitMode(mode);
+    setUnitOpen(false);
+  };
+
+  const physicalLabel = `${formatCoordValue(logicalWidth / pxPerUnit(displayUnit), displayUnit)} × ${formatCoordValue(logicalHeight / pxPerUnit(displayUnit), displayUnit)} ${displayUnit}`;
 
   return (
-    <div className="ruler-overlay pointer-events-none absolute inset-0 z-10 select-none" aria-hidden="true">
-      {/* Corner unit badge */}
+    <div className="ruler-overlay pointer-events-none absolute inset-0 z-10 select-none">
+      {/* Interactive corner unit switcher badge */}
+      <Popover.Root open={unitOpen} onOpenChange={setUnitOpen}>
+        <Popover.Trigger asChild>
+          <button
+            type="button"
+            title={`Unit: ${unitMode.replace("_", "+").toUpperCase()} (${physicalLabel} @ ${DPI} DPI) — Click to switch`}
+            aria-label="Switch ruler units"
+            className="pointer-events-auto absolute top-0 left-0 flex items-center justify-center border-r border-b border-border bg-card font-mono text-[9px] font-semibold uppercase tracking-tight text-foreground transition-colors hover:bg-accent hover:text-primary"
+            style={{ width: RULER_SIZE, height: RULER_SIZE }}
+          >
+            {displayUnit}
+          </button>
+        </Popover.Trigger>
+        <Popover.Portal>
+          <Popover.Content
+            side="bottom"
+            align="start"
+            sideOffset={4}
+            className="z-50 w-44 rounded-xl border border-border bg-card p-1.5 shadow-[var(--shadow-floating)]"
+          >
+            <div className="px-2 pt-1 pb-1.5 text-[10px] font-medium uppercase tracking-wider text-muted-foreground">
+              Scale Unit · {DPI} DPI
+            </div>
+            <div className="grid grid-cols-2 gap-1">
+              {QUICK_UNITS.map((u) => (
+                <button
+                  key={u.value}
+                  type="button"
+                  onClick={() => selectUnit(u.value)}
+                  className={cn(
+                    "flex flex-col items-start rounded-lg px-2 py-1.5 text-left transition-colors",
+                    unitMode === u.value
+                      ? "bg-primary text-primary-foreground"
+                      : "text-foreground hover:bg-muted",
+                    u.value === "px_in" && "col-span-2",
+                  )}
+                >
+                  <span className="font-mono text-[10px] font-semibold">{u.label}</span>
+                  <span
+                    className={cn(
+                      "text-[9px]",
+                      unitMode === u.value ? "text-primary-foreground/80" : "text-muted-foreground",
+                    )}
+                  >
+                    {u.hint}
+                  </span>
+                </button>
+              ))}
+            </div>
+            <div className="mt-1.5 border-t border-border px-2 pt-1.5 pb-0.5 font-mono text-[9.5px] text-muted-foreground">
+              {physicalLabel}
+            </div>
+          </Popover.Content>
+        </Popover.Portal>
+      </Popover.Root>
+
+      {/* Live cursor coordinate readout */}
       <div
-        className="absolute top-0 left-0 flex items-center justify-center border-r border-b border-border bg-card font-mono text-[9px] font-semibold uppercase tracking-tight text-muted-foreground"
-        style={{ width: RULER_SIZE, height: RULER_SIZE }}
-      >
-        {displayUnit}
-      </div>
+        ref={coordRef}
+        style={{ opacity: 0, left: RULER_SIZE + 6, top: RULER_SIZE + 6 }}
+        className="pointer-events-none absolute hidden rounded-md border border-border/80 bg-card/90 px-1.5 py-0.5 font-mono text-[10px] font-medium text-foreground shadow-xs backdrop-blur-sm transition-opacity duration-100 sm:block"
+      />
+
       {/* Horizontal ruler */}
       <canvas
         ref={topCanvasRef}

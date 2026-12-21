@@ -32,6 +32,7 @@ import {
   Settings,
   Share2,
   SlidersHorizontal,
+  Sparkles,
   SquareDashed,
   Sun,
   Trash2,
@@ -48,6 +49,7 @@ import { Button } from "@/components/ui/button";
 import { RightPanel } from "./RightPanel";
 import { PrintSidebar } from "./PrintWorkspace";
 import { ICAOComplianceCheck } from "./ICAOComplianceCheck";
+import { LivePreviewPip } from "./LivePreviewPip";
 
 type MobileSheet =
   | null
@@ -120,6 +122,35 @@ export function MobileBottomBar() {
   const tileCount = useStudio((s) => s.tileCount);
   const utilization = useStudio((s) => s.utilization);
   const selectedTileIds = useStudio((s) => s.selectedTileIds);
+  const selectedId = useStudio((s) => s.selectedId);
+  const cutGuides = useStudio((s) => s.cutGuides);
+  const cornerMarks = useStudio((s) => s.cornerMarks);
+  const trimmerLines = useStudio((s) => s.trimmerLines);
+
+  const selectedLayer = layers.find((l) => l.id === selectedId);
+  const hasEdits = Boolean(
+    selectedLayer &&
+      (selectedLayer.adjustments.brightness !== 100 ||
+        selectedLayer.adjustments.contrast !== 100 ||
+        selectedLayer.adjustments.saturation !== 100 ||
+        selectedLayer.adjustments.warmth !== 0 ||
+        selectedLayer.adjustments.smoothing > 0),
+  );
+  const hasMoreActive =
+    frame !== "none" || cuttingBorder > 0 || caption.enabled || watermark.enabled;
+  const hasGuidesActive = cutGuides || cornerMarks || trimmerLines;
+  const canReset = layers.length > 0 || tileCount > 0;
+  const showLivePreview =
+    sheet === "tools" ||
+    sheet === "adjust" ||
+    sheet === "layers" ||
+    sheet === "more" ||
+    sheet === "paper" ||
+    sheet === "pack" ||
+    sheet === "print-actions" ||
+    sheet === "print-sheet";
+  const previewMode: "editor" | "print" = page === "print" ? "print" : "editor";
+  const sheetReserveRatio = showLivePreview ? 0.56 : 0.8;
 
   const openPanel = (target: MobileSheet) => {
     if (target === "adjust") useStudio.getState().patch({ sidebar: "adjust" });
@@ -205,12 +236,14 @@ export function MobileBottomBar() {
             <TabButton
               icon={Wrench}
               label="Tools"
+              dot={tool !== "select"}
               active={sheet === "tools"}
               onClick={() => openPanel("tools")}
             />
             <TabButton
               icon={SlidersHorizontal}
               label="Adjust"
+              dot={hasEdits}
               active={sheet === "adjust"}
               onClick={() => openPanel("adjust")}
             />
@@ -224,6 +257,7 @@ export function MobileBottomBar() {
             <TabButton
               icon={MoreHorizontal}
               label="More"
+              dot={hasMoreActive}
               active={sheet === "more"}
               onClick={() => openPanel("more")}
             />
@@ -252,6 +286,7 @@ export function MobileBottomBar() {
             <TabButton
               icon={SlidersHorizontal}
               label="Sheet"
+              dot={hasGuidesActive}
               active={sheet === "print-sheet"}
               onClick={() => openPanel("print-sheet")}
             />
@@ -265,10 +300,48 @@ export function MobileBottomBar() {
         )}
       </nav>
 
-      <Drawer.Root open={sheet !== null} onOpenChange={(open) => !open && setSheet(null)}>
+      <Drawer.Root
+        open={sheet !== null}
+        modal={false}
+        onOpenChange={(open) => !open && setSheet(null)}
+      >
         <Drawer.Portal>
-          <Drawer.Overlay className="fixed inset-0 z-40 bg-foreground/40 backdrop-blur-[2px] md:hidden" />
-          <Drawer.Content className="pb-safe fixed inset-x-0 bottom-0 z-50 flex max-h-[82dvh] flex-col rounded-t-2xl border-t border-border bg-card shadow-2xl focus:outline-none md:hidden">
+          {sheet !== null && (
+            <div
+              onClick={() => setSheet(null)}
+              className={cn(
+                "fixed inset-0 z-40 transition-colors md:hidden",
+                showLivePreview ? "bg-foreground/30" : "bg-foreground/45 backdrop-blur-[2px]",
+              )}
+            />
+          )}
+          {showLivePreview && (
+            <LivePreviewPip
+              mode={previewMode}
+              sheetReserveRatio={sheetReserveRatio}
+            />
+          )}
+          <Drawer.Content
+            onPointerDownOutside={(e) => {
+              if ((e.target as HTMLElement | null)?.closest("[data-live-preview-pip]")) {
+                e.preventDefault();
+              }
+            }}
+            onInteractOutside={(e) => {
+              if ((e.target as HTMLElement | null)?.closest("[data-live-preview-pip]")) {
+                e.preventDefault();
+              }
+            }}
+            onFocusOutside={(e) => {
+              if ((e.target as HTMLElement | null)?.closest("[data-live-preview-pip]")) {
+                e.preventDefault();
+              }
+            }}
+            className={cn(
+              "pb-safe fixed inset-x-0 bottom-0 z-50 flex flex-col rounded-t-2xl border-t border-border bg-card shadow-2xl focus:outline-none md:hidden",
+              showLivePreview ? "max-h-[56dvh]" : "max-h-[80dvh]",
+            )}
+          >
             <div className="mx-auto mt-2.5 h-1 w-10 shrink-0 rounded-full bg-muted-foreground/30" />
             <div className="flex items-center justify-between border-b border-border px-4 py-2.5">
               <Drawer.Title className="text-sm font-semibold">{sheetTitle}</Drawer.Title>
@@ -332,6 +405,17 @@ export function MobileBottomBar() {
 
               {sheet === "tools" && (
                 <div className="space-y-4 p-4">
+                  <Button
+                    className="h-11 w-full gap-2 text-sm"
+                    disabled={layers.length === 0}
+                    onClick={() => {
+                      setSheet(null);
+                      void studio.magicAutoProcess();
+                    }}
+                  >
+                    <Sparkles className="size-4" />
+                    Magic Auto-Optimize ({layers.length > 0 ? `${layers.length} image${layers.length > 1 ? "s" : ""}` : "No image"})
+                  </Button>
                   <div className="grid grid-cols-4 gap-2">
                     {TOOLS.map((t) => {
                       const Icon = t.icon;
@@ -381,16 +465,13 @@ export function MobileBottomBar() {
                     <button
                       type="button"
                       onClick={() => {
-                        const next = !(showMeasurementRulers || showPrintRulers);
                         useStudio.getState().patch({
-                          showRulers: next,
-                          showMeasurementRulers: next,
-                          showPrintRulers: next,
+                          showMeasurementRulers: !showMeasurementRulers,
                         });
                       }}
                       className={cn(
                         "flex h-11 items-center justify-center gap-1.5 rounded-lg border text-xs font-medium",
-                        showMeasurementRulers || showPrintRulers
+                        showMeasurementRulers
                           ? "border-primary bg-accent text-accent-foreground"
                           : "border-border",
                       )}
@@ -675,7 +756,9 @@ export function MobileBottomBar() {
                     </Button>
                     <Button
                       variant="outline"
-                      className="h-10 justify-start gap-2 text-destructive"
+                      disabled={!canReset}
+                      title={canReset ? "Reset workspace" : "No image imported to reset"}
+                      className={cn("h-10 justify-start gap-2", canReset ? "text-destructive" : "text-muted-foreground")}
                       onClick={() => {
                         setSheet(null);
                         useStudio.getState().patch({ resetOpen: true });
@@ -822,16 +905,13 @@ export function MobileBottomBar() {
                       variant="outline"
                       className="h-10"
                       onClick={() => {
-                        const next = !(showMeasurementRulers || showPrintRulers);
                         useStudio.getState().patch({
-                          showRulers: next,
-                          showMeasurementRulers: next,
-                          showPrintRulers: next,
+                          showPrintRulers: !showPrintRulers,
                         });
                       }}
                     >
                       <Ruler className="size-4" />{" "}
-                      {showMeasurementRulers || showPrintRulers ? "Hide rulers" : "Show rulers"}
+                      {showPrintRulers ? "Hide rulers" : "Show rulers"}
                     </Button>
                     <Button
                       variant="outline"
@@ -915,12 +995,14 @@ function TabButton({
   icon: Icon,
   label,
   badge,
+  dot,
   active,
   onClick,
 }: {
   icon: typeof Crop;
   label: string;
   badge?: number;
+  dot?: boolean;
   active?: boolean;
   onClick: () => void;
 }) {
@@ -939,6 +1021,9 @@ function TabButton({
           <span className="absolute -top-1.5 -right-2.5 flex min-w-4 items-center justify-center rounded-full bg-primary px-1 font-mono text-[10px] leading-4 text-primary-foreground">
             {badge}
           </span>
+        )}
+        {dot && !(badge !== undefined && badge > 0) && (
+          <span className="absolute -top-0.5 -right-1 size-2 rounded-full bg-ring ring-2 ring-card" />
         )}
       </div>
       <span>{label}</span>
