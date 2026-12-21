@@ -236,19 +236,18 @@ export function TopBar() {
               <ICAOComplianceCheck />
               <div className="mx-1 h-5 w-px bg-border" />
               <Button
-                size="sm"
+                size="icon-sm"
                 variant="default"
                 disabled={layerCount === 0}
                 onClick={() => void studio.magicAutoProcess()}
+                aria-label="Magic Auto"
                 title={
                   layerCount === 0
                     ? "Import a photo or document first"
                     : "Magic: auto-detects portraits vs documents and optimizes framing, tilt & color"
                 }
-                className="h-7 gap-1 px-2 text-[11px]"
               >
-                <Sparkles className="size-3" />
-                Magic
+                <Sparkles className="size-3.5" />
               </Button>
             </div>
           )}

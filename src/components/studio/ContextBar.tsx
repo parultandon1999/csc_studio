@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Lock, Unlock, Settings, Paintbrush, SlidersHorizontal, Sparkles } from "lucide-react";
+import { Lock, Unlock, Settings, Paintbrush, SlidersHorizontal } from "lucide-react";
 import { studio } from "@/lib/studio/engine";
 import { BACKDROPS, CROP_ASPECTS, formatSize, fromPx, toPx, type InputUnit } from "@/lib/studio/presets";
 import { GUIDE_PRESET_LIST } from "@/lib/studio/guide-presets";
@@ -39,19 +39,6 @@ export function ContextBar() {
         </span>
         {tool === "select" && (
           <div className="flex shrink-0 flex-nowrap items-center gap-1.5">
-            {layers.length > 0 && (
-              <>
-                <button
-                  type="button"
-                  onClick={() => void studio.magicAutoProcess()}
-                  title="Magic: auto-detects portraits & documents and optimizes everything"
-                  className="inline-flex h-6 shrink-0 items-center gap-1 whitespace-nowrap rounded-md bg-primary px-2 text-[11px] font-medium text-primary-foreground shadow-xs transition-opacity hover:opacity-90 active:scale-[0.98]"
-                >
-                  <Sparkles className="size-3" /> Magic
-                </button>
-                <div className="h-4 w-px shrink-0 bg-border" />
-              </>
-            )}
             <div className="flex shrink-0 items-center rounded-md bg-muted/60 p-0.5">
               <button
                 type="button"
