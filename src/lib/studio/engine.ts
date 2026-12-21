@@ -4895,10 +4895,14 @@ export class StudioEngine {
   }
 
   /**
-   * One-click intelligent pipeline: detects whether each visible layer is a
-   * portrait/passport photo, document/ID scan, or handwritten signature, and
-   * applies the optimal enhancement, straightening & cleanup strictly WITHIN
-   * the user's current canvas size and manual layer size/position.
+   * One-click intelligent pipeline:
+   * - ALWAYS respects your chosen preset canvas size (this.canvasW × this.canvasH).
+   * - Detects each visible layer as Signature, Document/ID Scan, or Portrait/Passport.
+   * - Perfectly fits & frames the image inside the current preset canvas:
+   *   • Portraits: auto-straightens tilt, scales face to target ICAO height (with full cover, zero blank edges),
+   *     centers eyes on guide eye-line, and applies adaptive exposure/contrast/white-balance.
+   *   • Documents: clean centered fit with adaptive white-paper lift & sharp ink contrast.
+   *   • Signatures: clean centered fit with pure white background & crisp dark ink.
    */
   async magicAutoProcess() {
     const visible = this.layers.filter((l) => l.visible);
@@ -4920,54 +4924,52 @@ export class StudioEngine {
       let straightenedCount = 0;
       const canTryFaceAI = typeof navigator === "undefined" || navigator.onLine !== false;
 
-      // Always keep the user's chosen canvas size & preset untouched
+      // Always keep the user's chosen canvas preset & dimensions untouched
       const keepW = this.canvasW;
       const keepH = this.canvasH;
 
       const primary = visible[visible.length - 1];
       const primaryStats = this.analyzeLayerContent(primary.current, primary.filename);
+      const primaryImgAspect = primary.current.width / Math.max(1, primary.current.height);
       const primaryIsSignHint =
+        this.presetId === "signature" ||
         /sign(ature)?/.test(primary.filename.toLowerCase()) ||
         (primaryStats.whiteShare > 0.68 &&
           primaryStats.avgSat < 0.14 &&
           primaryStats.skinShare < 0.05 &&
-          primary.w / Math.max(1, primary.h) > 1.5);
+          primaryImgAspect > 1.5);
 
       if (canTryFaceAI && !primaryStats.isDocHint && !primaryIsSignHint) {
         try {
           await initializeFaceDetector();
         } catch {
-          /* continue with local histogram analysis */
+          /* continue with local analysis */
         }
       }
 
       for (const l of visible) {
         const stats = l.id === primary.id ? primaryStats : this.analyzeLayerContent(l.current, l.filename);
-        const layerAspect = l.w / Math.max(1, l.h);
+        const srcW = Math.max(1, l.current.width);
+        const srcH = Math.max(1, l.current.height);
+        const imgAspect = srcW / srcH;
         const nameLower = l.filename.toLowerCase();
         const isSignatureHint =
           this.presetId === "signature" ||
           /sign(ature)?/.test(nameLower) ||
-          (stats.whiteShare > 0.68 && stats.avgSat < 0.14 && stats.skinShare < 0.05 && layerAspect > 1.5);
+          (stats.whiteShare > 0.68 && stats.avgSat < 0.14 && stats.skinShare < 0.05 && imgAspect > 1.5);
 
         let faceRes: Awaited<ReturnType<typeof detectFace>> | null = null;
         if (canTryFaceAI && !stats.isDocHint && !isSignatureHint) {
           try {
-            faceRes = await detectFace(l.current, l.current.width, l.current.height);
+            faceRes = await detectFace(l.current, srcW, srcH);
           } catch {
             faceRes = null;
           }
         }
 
-        // Preserve user's exact manual layer dimensions & placement
-        const savedX = l.x;
-        const savedY = l.y;
-        const savedW = l.w;
-        const savedH = l.h;
-
         if (isSignatureHint && !faceRes?.detected) {
           signCount++;
-          // Clean paper background to pure white + crisp dark ink while preserving size/position
+          // Clean paper background to pure white + crisp dark ink
           const src = l.current;
           const sc = document.createElement("canvas");
           sc.width = src.width;
@@ -5011,9 +5013,16 @@ export class StudioEngine {
             l.strokes = [];
             clearBgRemovalCache(l);
           }
+
+          // Perfectly fit signature inside preset canvas with clean breathing margin
+          const fitScale = Math.min(keepW / Math.max(1, l.current.width), keepH / Math.max(1, l.current.height)) * 0.94;
+          l.w = Math.round(l.current.width * fitScale);
+          l.h = Math.round(l.current.height * fitScale);
+          l.x = Math.round((keepW - l.w) / 2);
+          l.y = Math.round((keepH - l.h) / 2);
+          l.aspect = l.current.width / Math.max(1, l.current.height);
           l.adjustments = cloneAdj();
           l.faceDetected = false;
-          l.x = savedX; l.y = savedY; l.w = savedW; l.h = savedH;
           this.invalidateLayerFilterCache(l.id);
           continue;
         }
@@ -5021,10 +5030,24 @@ export class StudioEngine {
         const isDoc =
           faceRes?.detected
             ? false
-            : stats.isDocHint || (stats.skinShare < 0.08 && (layerAspect > 1.3 || stats.whiteShare > 0.35));
+            : this.presetId === "pvc_id" ||
+              this.presetId === "a4_scan" ||
+              stats.isDocHint ||
+              (stats.skinShare < 0.08 && (imgAspect > 1.3 || stats.whiteShare > 0.35));
 
         if (isDoc) {
           docCount++;
+          // Perfectly fit document/ID card inside current preset canvas
+          const canvasAspect = keepW / Math.max(1, keepH);
+          const ratioDiff = Math.abs(imgAspect - canvasAspect) / Math.max(0.1, canvasAspect);
+          const padFactor = this.presetId === "pvc_id" && ratioDiff < 0.18 ? 1 : 0.96;
+          const fitScale = Math.min(keepW / srcW, keepH / srcH) * padFactor;
+          l.w = Math.round(srcW * fitScale);
+          l.h = Math.round(srcH * fitScale);
+          l.x = Math.round((keepW - l.w) / 2);
+          l.y = Math.round((keepH - l.h) / 2);
+          l.aspect = srcW / srcH;
+
           // Adaptive document clarity: lift dull paper, sharpen text contrast, cut yellow cast
           const brightness = Math.round(Math.max(106, Math.min(138, 110 + Math.max(0, 190 - stats.p95) * 0.45)));
           const contrast = Math.round(Math.max(122, Math.min(156, 128 + (220 - stats.range) * 0.25)));
@@ -5036,12 +5059,10 @@ export class StudioEngine {
             smoothing: 0,
           };
           l.faceDetected = false;
-          // Keep user's exact size and placement
-          l.x = savedX; l.y = savedY; l.w = savedW; l.h = savedH;
           this.invalidateLayerFilterCache(l.id);
         } else {
           portraitCount++;
-          // Straighten head tilt automatically if face detected with measurable roll
+          // 1) Auto-straighten head tilt cleanly if face detected
           if (faceRes?.detected && faceRes.landmarks) {
             l.faceDetected = true;
             l.faceConfidence = faceRes.confidence;
@@ -5054,7 +5075,7 @@ export class StudioEngine {
             l.headTiltAngle = faceRes.headTiltAngle ?? 0;
             l.faceSize = faceRes.faceSize;
 
-            if (Math.abs(l.headTiltAngle) >= 1.2 && Math.abs(l.headTiltAngle) <= 14) {
+            if (Math.abs(l.headTiltAngle) >= 1.0 && Math.abs(l.headTiltAngle) <= 15) {
               const rad = (-l.headTiltAngle * Math.PI) / 180;
               const absCos = Math.abs(Math.cos(rad));
               const absSin = Math.abs(Math.sin(rad));
@@ -5078,34 +5099,66 @@ export class StudioEngine {
                 l.headTiltAngle = 0;
                 clearBgRemovalCache(l);
                 straightenedCount++;
+                // Refresh face landmarks on straightened image for pixel-accurate framing
+                try {
+                  const re = await detectFace(l.current, l.current.width, l.current.height);
+                  if (re.detected && re.landmarks) {
+                    l.faceLandmarks = {
+                      leftEye: re.landmarks.leftEye,
+                      rightEye: re.landmarks.rightEye,
+                      noseTip: re.landmarks.noseTip,
+                      mouthCenter: re.landmarks.mouthCenter,
+                    };
+                    l.faceSize = re.faceSize;
+                  }
+                } catch {
+                  /* keep existing landmarks */
+                }
               }
             }
           }
 
-          // Keep exact manual dimensions
-          l.w = savedW;
-          l.h = savedH;
-          l.x = savedX;
-          l.y = savedY;
+          // 2) Smart cover-fit + optional ICAO face-height zoom (guarantees zero blank edges!)
+          const curW = Math.max(1, l.current.width);
+          const curH = Math.max(1, l.current.height);
+          const coverScale = Math.max(keepW / curW, keepH / curH);
+          let targetScale = coverScale;
 
-          // Only gently nudge eyes to the guide oval inside the current canvas when layer already spans the canvas
-          const spansCanvas = savedW >= keepW * 0.92 && savedH >= keepH * 0.92;
-          if (spansCanvas && l.faceDetected && l.faceLandmarks && l.current.width > 0 && l.current.height > 0) {
-            const preset = GUIDE_PRESETS[this.guidePreset];
-            const aspectRatio = keepW / Math.max(1, keepH);
-            const f = aspectRatio > 0.9 ? 0.85 : 1;
-            const faceY = keepH * preset.faceTopInset * f;
-            const faceH = keepH * (1 - (preset.faceTopInset + preset.faceBottomInset) * f);
-            const targetEyeY = faceY + faceH * preset.eyeLinePosition;
-            const eyeImgX = (l.faceLandmarks.leftEye.x + l.faceLandmarks.rightEye.x) / 2;
-            const eyeImgY = (l.faceLandmarks.leftEye.y + l.faceLandmarks.rightEye.y) / 2;
-            const layerEyeX = l.x + (eyeImgX / l.current.width) * l.w;
-            const layerEyeY = l.y + (eyeImgY / l.current.height) * l.h;
-            l.x = Math.round(Math.max(keepW - l.w, Math.min(0, l.x + (keepW / 2 - layerEyeX))));
-            l.y = Math.round(Math.max(keepH - l.h, Math.min(0, l.y + (targetEyeY - layerEyeY))));
+          const guidePreset = GUIDE_PRESETS[this.guidePreset];
+          if (l.faceDetected && l.faceSize && l.faceSize > 8 && l.faceSize < 90) {
+            const targetFacePct = (guidePreset.minFaceHeightPercent + guidePreset.maxFaceHeightPercent) / 2;
+            const currentFacePxH = (l.faceSize / 100) * curH;
+            const desiredFacePxH = (targetFacePct / 100) * keepH;
+            const faceScale = desiredFacePxH / Math.max(1, currentFacePxH);
+            // Clamp zoom between full cover (no gaps) and 2.2x cover (never over-zoom)
+            targetScale = Math.max(coverScale, Math.min(coverScale * 2.2, faceScale));
           }
 
-          // Adaptive portrait exposure, contrast, white balance & natural skin tone saturation
+          l.w = Math.round(curW * targetScale);
+          l.h = Math.round(curH * targetScale);
+          l.aspect = curW / curH;
+
+          // 3) Align eye-line inside passport oval guide (or headroom-biased center fallback)
+          if (l.faceDetected && l.faceLandmarks) {
+            const aspectRatio = keepW / Math.max(1, keepH);
+            const f = aspectRatio > 0.9 ? 0.85 : 1;
+            const faceY = keepH * guidePreset.faceTopInset * f;
+            const faceH = keepH * (1 - (guidePreset.faceTopInset + guidePreset.faceBottomInset) * f);
+            const targetEyeY = faceY + faceH * guidePreset.eyeLinePosition;
+            const eyeImgX = (l.faceLandmarks.leftEye.x + l.faceLandmarks.rightEye.x) / 2;
+            const eyeImgY = (l.faceLandmarks.leftEye.y + l.faceLandmarks.rightEye.y) / 2;
+            const desiredX = keepW / 2 - (eyeImgX / curW) * l.w;
+            const desiredY = targetEyeY - (eyeImgY / curH) * l.h;
+            l.x = Math.round(Math.max(keepW - l.w, Math.min(0, desiredX)));
+            l.y = Math.round(Math.max(keepH - l.h, Math.min(0, desiredY)));
+          } else {
+            // Headroom-biased smart center: keeps top of head nicely framed when aspect differs
+            l.x = Math.round((keepW - l.w) / 2);
+            const overflowY = l.h - keepH;
+            l.y = overflowY > 0 ? Math.round(-overflowY * 0.28) : Math.round((keepH - l.h) / 2);
+          }
+
+          // 4) Adaptive portrait exposure, contrast, white balance & natural skin tone saturation
           l.adjustments = {
             brightness: Math.round(Math.max(88, Math.min(134, 100 + (138 - stats.meanL) * 0.52))),
             contrast: Math.round(Math.max(96, Math.min(128, 100 + (195 - stats.range) * 0.22))),
@@ -5127,9 +5180,9 @@ export class StudioEngine {
       this.sync();
 
       const parts: string[] = [];
-      if (portraitCount > 0) parts.push(`${portraitCount} portrait${portraitCount > 1 ? "s" : ""} enhanced`);
-      if (docCount > 0) parts.push(`${docCount} document${docCount > 1 ? "s" : ""} cleaned`);
-      if (signCount > 0) parts.push(`${signCount} signature${signCount > 1 ? "s" : ""} whitened`);
+      if (portraitCount > 0) parts.push(`${portraitCount} portrait${portraitCount > 1 ? "s" : ""} fitted & enhanced`);
+      if (docCount > 0) parts.push(`${docCount} document${docCount > 1 ? "s" : ""} fitted & cleaned`);
+      if (signCount > 0) parts.push(`${signCount} signature${signCount > 1 ? "s" : ""} fitted & whitened`);
       if (straightenedCount > 0) parts.push(`${straightenedCount} straightened`);
 
       toast.success(`Magic (${keepW}×${keepH} px): ${parts.join(", ")}`, {

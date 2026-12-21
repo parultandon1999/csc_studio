@@ -244,7 +244,7 @@ export function TopBar() {
                 title={
                   layerCount === 0
                     ? "Import a photo or document first"
-                    : "Magic: auto-optimizes portraits, documents & signatures within your current image & canvas size"
+                    : "Magic: keeps your preset canvas and smartly fits, aligns, straightens & enhances the image"
                 }
               >
                 <Sparkles className="size-3.5" />
